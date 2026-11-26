@@ -1,0 +1,22 @@
+{
+    "name": "Evolve.Presentation",
+    "rootNamespace": "Evolve.Presentation",
+    "references": [
+        "Evolve.Core",
+        "Evolve.Housing",
+        "Evolve.Wind",
+        "Evolve.Genetics",
+        "Evolve.Simulation",
+        "Unity.InputSystem",
+        "Unity.Mathematics"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

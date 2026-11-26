@@ -1,0 +1,43 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a2057d1ca3a0271468160a8df4ff413e, type: 3}
+  m_Name: SimulationConfig
+  m_EditorClassIdentifier: Evolve.Presentation::Evolve.Presentation.SimulationConfig
+  _house:
+    cubeSize: 8
+    latticeResolution: 8
+    gridResolution: 32
+    wallThickness: 1
+    materialDensity: 450
+    minFloorArea: 6
+    minHeadroom: 2
+    materialBudget: 20
+  _wind:
+    directionDegrees: 45
+    omnidirectional: 1
+    directionCount: 16
+    airDensity: 1.225
+    friction: 0.6
+    windwardCp: 0.8
+    crosswindCp: -0.7
+    leewardCp: -0.3
+    maxWindSpeed: 500
+    gravity: 9.81
+  _ga:
+    seed: 1
+    populationSize: 100
+    tournamentSize: 3
+    eliteCount: 2
+    blendAlpha: 0.5
+    mutationRate: 0.05
+    mutationSigma: 0.1
+    initialNoise: 0.3

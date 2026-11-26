@@ -1,0 +1,17 @@
+{
+    "name": "Evolve.Wind",
+    "rootNamespace": "Evolve.Wind",
+    "references": [
+        "Evolve.Core",
+        "Unity.Mathematics"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

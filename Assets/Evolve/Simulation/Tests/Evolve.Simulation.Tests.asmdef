@@ -1,0 +1,30 @@
+{
+    "name": "Evolve.Simulation.Tests",
+    "rootNamespace": "Evolve.Simulation.Tests",
+    "references": [
+        "Evolve.Core",
+        "Evolve.Housing",
+        "Evolve.Housing.Tests",
+        "Evolve.Wind",
+        "Evolve.Genetics",
+        "Evolve.Simulation",
+        "Unity.Mathematics",
+        "UnityEngine.TestRunner",
+        "UnityEditor.TestRunner"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "nunit.framework.dll"
+    ],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS"
+    ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
