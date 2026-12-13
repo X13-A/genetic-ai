@@ -22,6 +22,7 @@ from Forest import Forest  # noqa: E402
 from House import MASS_PER_WOOD  # noqa: E402
 from Population import Population  # noqa: E402
 from SpawnPreferences import build_features  # noqa: E402
+from Terrain import Terrain  # noqa: E402
 
 # Map files in the maps folder, and the value that gives 1 after the normalization (the range in bits)
 MAP_FILES = (("island_mask.png", 2.0**8), ("height.png", 2.0 ** 16), ("slope.png", 2.0**8),
@@ -111,6 +112,7 @@ class Simulation:
         self.tree_path = Path(data_folder) / "trees.csv"
         self.species_path = Path(data_folder) / "species.json"
         self.forest = Forest(self.tree_path, self.species_path)
+        self.terrain = Terrain(maps_folder / "height.png")
 
         self.output_folder = Path(output_folder) / datetime.now().strftime("run_%Y%m%d_%H%M%S")
         self.output_folder.mkdir(parents=True)
@@ -175,7 +177,7 @@ class Simulation:
         self.trajectory = np.zeros((self.iterations // self.record_interval + 1, len(self.agents), 2),
                                    dtype=np.float32)
         events = []
-        population = Population(self.agents, self.forest) if self.mode == "global" else None
+        population = Population(self.agents, self.forest, self.terrain) if self.mode == "global" else None
         start = time.time()
         for iteration in range(self.iterations):
             if iteration % self.day_duration == 0:
@@ -198,7 +200,7 @@ class Simulation:
                 print(f"Iteration {iteration}/{self.iterations}: {self.forest.standing.sum()} trees, "
                       f"{sum(a.house_wood for a in self.agents):.1f} wood in houses, {time.time() - start:.0f} s")
             if population is None:
-                decided = [k for k, agent in enumerate(self.agents) if agent.update(self.forest, self.action_duration)]
+                decided = [k for k, agent in enumerate(self.agents) if agent.update(self.forest, self.terrain, self.action_duration)]
             else:
                 decided = population.update(self.action_duration)
             for k in decided:

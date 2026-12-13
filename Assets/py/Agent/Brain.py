@@ -1,6 +1,6 @@
 # Code of the agent's brain, which is the part that decides what to do based on
 # Env inputs :
-# The NEAREST_TREES_OBSERVED closest trees (type, distance, food of the fruits, quantity of wood)
+# The NEAREST_TREES_OBSERVED closest trees (type, walking time, food of the fruits, quantity of wood)
 # The spawn point (distance)
 # Quantity of wood in the inventory
 # Food eaten in the day
@@ -17,12 +17,12 @@ import numpy as np
 TREE_TYPES = 6
 NEAREST_TREES_OBSERVED = 8
 
-# Inputs of each tree: its type as one-hot, its distance, the food of its fruits and its wood.
-TREE_INPUTS = tuple(f"type_{t}" for t in range(TREE_TYPES)) + ("distance", "food", "wood")
+# Inputs of each tree: its type as one-hot, the walking time to it, the food of its fruits and its wood.
+TREE_INPUTS = tuple(f"type_{t}" for t in range(TREE_TYPES)) + ("time", "food", "wood")
 
 INPUTS = tuple(f"tree_{k}_{name}" for k in range(NEAREST_TREES_OBSERVED)
                for name in TREE_INPUTS) + (
-    "spawn_distance",
+    "spawn_time",
     "wood",
     "food_eaten",
 )
@@ -41,24 +41,24 @@ COLLECT_WOOD = NEAREST_TREES_OBSERVED + 2
 DROP_WOOD = NEAREST_TREES_OBSERVED + 3
 
 
-def observation(trees, spawn_distance, wood, food_eaten,
-                max_distance, max_tree_food, max_tree_wood, max_wood, max_food):
+def observation(trees, spawn_time, wood, food_eaten,
+                max_time, max_tree_food, max_tree_wood, max_wood, max_food):
     """Returns the inputs of the brain, each in [0, 1].
 
-    trees is an (n, 4) array of (type, distance, food, wood), with the nearest tree first. Only the
-    first NEAREST_TREES_OBSERVED trees are used. An empty slot has no type, the maximum distance, no
-    food and no wood.
+    trees is an (n, 4) array of (type, walking time, food, wood), with the nearest tree first. Only the
+    first NEAREST_TREES_OBSERVED trees are used. An empty slot has no type, the maximum time, no food
+    and no wood.
     """
     trees = trees[:NEAREST_TREES_OBSERVED]
     padded = np.zeros((1, NEAREST_TREES_OBSERVED, 4))
     padded[0, :len(trees)] = trees
-    return observations(padded, np.array([len(trees)]), np.array([spawn_distance]), np.array([wood]),
-                        np.array([food_eaten]), max_distance, max_tree_food, max_tree_wood, max_wood,
+    return observations(padded, np.array([len(trees)]), np.array([spawn_time]), np.array([wood]),
+                        np.array([food_eaten]), max_time, max_tree_food, max_tree_wood, max_wood,
                         max_food)[0]
 
 
-def observations(trees, counts, spawn_distances, wood, food_eaten,
-                 max_distance, max_tree_food, max_tree_wood, max_wood, max_food):
+def observations(trees, counts, spawn_times, wood, food_eaten,
+                 max_time, max_tree_food, max_tree_wood, max_wood, max_food):
     """observation for m agents together. Returns the (m, len(INPUTS)) inputs.
 
     trees is (m, NEAREST_TREES_OBSERVED, 4). Only the first counts[k] trees of agent k are used. The
@@ -71,8 +71,8 @@ def observations(trees, counts, spawn_distances, wood, food_eaten,
     rows, slots_used = np.nonzero(filled)
     used = trees[rows, slots_used]
     slots[rows, slots_used, used[:, 0].astype(int)] = 1.0
-    slots[rows, slots_used, TREE_TYPES:] = used[:, 1:] / (max_distance, max_tree_food, max_tree_wood)
-    others = np.column_stack([np.asarray(spawn_distances) / max_distance, np.asarray(wood) / max_wood,
+    slots[rows, slots_used, TREE_TYPES:] = used[:, 1:] / (max_time, max_tree_food, max_tree_wood)
+    others = np.column_stack([np.asarray(spawn_times) / max_time, np.asarray(wood) / max_wood,
                               np.asarray(food_eaten) / max_food])
     inputs = np.concatenate([slots.reshape(m, -1), others], axis=1)
     return np.clip(inputs, 0.0, 1.0).astype(np.float32)

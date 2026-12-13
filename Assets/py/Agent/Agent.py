@@ -8,8 +8,10 @@ from Brain import (observation, allowed_actions, ACTIONS, NEAREST_TREES_OBSERVED
 
 
 
-# Distance, in metres, that gives the input 1. A tree or a spawn that is farther also gives 1.
+# Walk length, in metres, that gives the full wood weight score. See _wood_weight_score.
 MAX_DISTANCE = 500.0
+# Walking time to a tree or to the spawn, in seconds, that gives the input 1. A longer time also gives 1.
+MAX_TIME = 600.0
 
 # Highest fruit_max * food_per_fruit and highest wood_max in species.json.
 MAX_TREE_FOOD = 60.0
@@ -35,7 +37,9 @@ TREE_DETECTION_RADIUS = 5.0
 HOUSE_DETECTION_RADIUS = 5.0
 MAX_WOOD = 5.0  # Most wood that the agent can carry.
 MAX_FOOD = 5.0  # Most food that the agent eats in one day.
-WALKING_SPEED = 1.4
+# Walking speed in m/s: MIN_SPEED when the agent ate no food today, MAX_SPEED when it ate MAX_FOOD.
+MIN_SPEED = 0.7
+MAX_SPEED = 1.4
 
 # Brain settings
 LEARNING_RATE = 0.01
@@ -57,7 +61,8 @@ def pixel_to_metres(col, row):
 class Agent:
     """An inhabitant of the island. One update is one second.
 
-    walking_speed is in m/s. The agent can use a tree that is nearer than tree_detection_radius
+    The walking speed goes from min_speed to max_speed in m/s with the food eaten today, see speed.
+    The agent can use a tree that is nearer than tree_detection_radius
     metres, and its house when it is nearer than house_detection_radius metres from its spawn.
 
     The agent learns during its life with REINFORCE (see update_brain). It learns on a copy of the
@@ -66,14 +71,16 @@ class Agent:
     If genome is None, the agent gets a random genome.
     """
 
-    def __init__(self, rng, walking_speed=WALKING_SPEED, tree_detection_radius=TREE_DETECTION_RADIUS, house_detection_radius=HOUSE_DETECTION_RADIUS,
-                 learning_rate=LEARNING_RATE, baseline_rate=BASELINE_RATE, genome=None):
+    def __init__(self, rng, min_speed=MIN_SPEED, max_speed=MAX_SPEED, tree_detection_radius=TREE_DETECTION_RADIUS,
+                 house_detection_radius=HOUSE_DETECTION_RADIUS, learning_rate=LEARNING_RATE,
+                 baseline_rate=BASELINE_RATE, genome=None):
         self.rng = rng
         self.genome = Genome.init_random(rng) if genome is None else genome
         self.brain = self.genome.brain.copy()
         self.learning_rate = learning_rate
         self.baseline_rate = baseline_rate
-        self.walking_speed = walking_speed
+        self.min_speed = min_speed
+        self.max_speed = max_speed
         self.tree_detection_radius = tree_detection_radius
         self.house_detection_radius = house_detection_radius
         self.wood = 0.0          # Wood that the agent carries.
@@ -116,7 +123,7 @@ class Agent:
 
     def _with_genome(self, genome, rng):
         """Return a new agent with this genome and the settings of this agent."""
-        return Agent(rng, self.walking_speed, self.tree_detection_radius, self.house_detection_radius,
+        return Agent(rng, self.min_speed, self.max_speed, self.tree_detection_radius, self.house_detection_radius,
                      self.learning_rate, self.baseline_rate, genome=genome)
 
     def spawn(self, features, inside):
@@ -129,7 +136,7 @@ class Agent:
     def new_day(self):
         self.food = 0.0
 
-    def update(self, forest, action_duration=1):
+    def update(self, forest, terrain, action_duration=1):
         """Do one second, then walk for 1 s if the action is a move.
 
         The agent decides a new action when its action is finished, or when it kept the same action
@@ -140,9 +147,9 @@ class Agent:
         time_out = action_duration is not None and self._action_updates >= action_duration
         decided = self.target is None or time_out
         if decided:
-            self._act(forest)
+            self._act(forest, terrain)
             self._action_updates = 0
-        self._walk(forest)
+        self._walk(forest, terrain)
         self._action_updates += 1
 
         score = self._score + STEP_SCORE
@@ -180,17 +187,16 @@ class Agent:
         self._decision_scores.clear()
         self._decision_lengths.clear()
 
-    def decide_action(self, tree_observations, allowed):
+    def decide_action(self, tree_observations, spawn_time, allowed):
         """Draw an allowed action with the probabilities of the brain, and return its index in
         Brain.ACTIONS.
 
-        tree_observations is the (n, 4) array of Forest.observe: (species, distance, food, wood) for
-        each tree, with the nearest tree first.
+        tree_observations is an (n, 4) array of (species, walking time, food, wood) for each tree, with
+        the nearest tree first. spawn_time is the walking time to the spawn.
         """
-        spawn_distance = distance(self.position, self.spawn_coords)
         inputs = observation(
-            tree_observations, spawn_distance, self.wood, self.food,
-            max_distance=MAX_DISTANCE,
+            tree_observations, spawn_time, self.wood, self.food,
+            max_time=MAX_TIME,
             max_tree_food=MAX_TREE_FOOD,
             max_tree_wood=MAX_TREE_WOOD,
             max_wood=MAX_WOOD,
@@ -202,8 +208,12 @@ class Agent:
         self._decision_lengths.append(0)
         return action
 
-    def _act(self, forest):
-        """Observe the nearest trees, decide an action, and do it. A move sets the target of the walk."""
+    def _act(self, forest, terrain):
+        """Observe the nearest trees, decide an action, and do it. A move sets the target of the walk.
+
+        The agent sees the nearest trees in a straight line, and the brain gets the walking time to
+        each of them and to the spawn.
+        """
         indices, trees = forest.observe(self.position, NEAREST_TREES_OBSERVED)
         distances = trees[:, 1]
         fruit_tree = self._near_tree(indices, distances, lambda i: forest.ripe_fruits(i) >= 1)
@@ -218,7 +228,13 @@ class Agent:
             wood=self.wood,
             max_wood=MAX_WOOD,
         )
-        action = self.decide_action(trees, allowed)
+        count = len(trees)
+        destinations = np.vstack([forest.positions[indices], [self.spawn_coords]])
+        times = terrain.travel_times(np.tile(self.position, (count + 1, 1)), destinations,
+                                     np.full(count + 1, self.speed()))
+        timed_trees = trees.copy()
+        timed_trees[:, 1] = times[:count]
+        action = self.decide_action(timed_trees, times[count], allowed)
         self.action_counts[action] += 1
         self.action = action
         self.target = None
@@ -281,8 +297,14 @@ class Agent:
                 return index
         return None
 
-    def _walk(self, forest):
-        """Walk walking_speed metres toward the target. Stop at the target, or when the target tree falls."""
+    def speed(self):
+        """Walking speed on flat ground in m/s: the linear interpolation from min_speed to max_speed,
+        with t = food / MAX_FOOD."""
+        return self.min_speed + (self.max_speed - self.min_speed) * (self.food / MAX_FOOD)
+
+    def _walk(self, forest, terrain):
+        """Walk for 1 s toward the target, at speed() corrected by the slope. Stop at the target, or when
+        the target tree falls."""
         if self.target is None:
             return
         if self._target_tree is not None and not forest.standing[self._target_tree]:
@@ -291,9 +313,11 @@ class Agent:
         x, y = self.position
         dx, dy = self.target[0] - x, self.target[1] - y
         length = float(np.hypot(dx, dy))
-        if length <= self.walking_speed:
+        speed = float(terrain.walk_speeds(np.array([self.position]), np.array([self.target]),
+                                          np.array([self.speed()]))[0])
+        if length <= speed:
             self.position = self.target
             self.target = None
         else:
-            step = self.walking_speed / length
+            step = speed / length
             self.position = (x + dx * step, y + dy * step)

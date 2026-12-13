@@ -7,7 +7,8 @@ from scipy.spatial import cKDTree
 
 sys.path.insert(0, str(Path(__file__).parent / "Agent"))  # The agent modules import each other by name.
 
-from Agent import MAX_DISTANCE, MAX_FOOD, MAX_TREE_FOOD, MAX_TREE_WOOD, MAX_WOOD, STEP_SCORE  # noqa: E402
+from Agent import (MAX_FOOD, MAX_TIME, MAX_TREE_FOOD, MAX_TREE_WOOD, MAX_WOOD,  # noqa: E402
+                   STEP_SCORE)
 from Brain import (COLLECT_FRUIT, COLLECT_WOOD, DROP_WOOD, MOVE_TO_SPAWN, NEAREST_TREES_OBSERVED,  # noqa: E402
                    allowed_actions_many, choose, forward, observations)
 
@@ -27,9 +28,10 @@ class Population:
     the agents.
     """
 
-    def __init__(self, agents, forest):
+    def __init__(self, agents, forest, terrain):
         self.agents = agents
         self.forest = forest
+        self.terrain = terrain
         self.positions = np.array([agent.position for agent in agents], dtype=float)     # (n, 2), metres.
         self.spawns = np.array([agent.spawn_coords for agent in agents], dtype=float)
         self.has_target = np.array([agent.target is not None for agent in agents])
@@ -39,7 +41,8 @@ class Population:
         self.target_trees = np.array([-1 if agent._target_tree is None else agent._target_tree
                                       for agent in agents])
         self.action_updates = np.array([agent._action_updates for agent in agents])
-        self.walking_speeds = np.array([agent.walking_speed for agent in agents], dtype=float)
+        self.min_speeds = np.array([agent.min_speed for agent in agents], dtype=float)
+        self.max_speeds = np.array([agent.max_speed for agent in agents], dtype=float)
         self.tree_detection_radii = np.array([agent.tree_detection_radius for agent in agents], dtype=float)
         self.house_detection_radii = np.array([agent.house_detection_radius for agent in agents], dtype=float)
         self.total_scores = np.array([agent.total_score for agent in agents], dtype=float)
@@ -181,8 +184,16 @@ class Population:
         food = np.array([agents[k].food for k in deciding])
         spawn_distances = np.hypot(*(self.positions[deciding] - self.spawns[deciding]).T)
 
-        inputs = observations(trees, counts, spawn_distances, wood, food, MAX_DISTANCE, MAX_TREE_FOOD,
-                              MAX_TREE_WOOD, MAX_WOOD, MAX_FOOD)
+        # The brain gets the walking time to each tree in place of its distance, and to the spawn.
+        speeds = self._speeds(deciding, food)
+        timed_trees = trees.copy()
+        rows, slots = np.nonzero(np.arange(NEAREST_TREES_OBSERVED) < counts[:, None])
+        timed_trees[rows, slots, 1] = self.terrain.travel_times(
+            self.positions[deciding][rows], forest.positions[indices[rows, slots]],
+            speeds[rows])
+        spawn_times = self.terrain.travel_times(self.positions[deciding], self.spawns[deciding], speeds)
+        inputs = observations(timed_trees, counts, spawn_times, wood, food, MAX_TIME,
+                              MAX_TREE_FOOD, MAX_TREE_WOOD, MAX_WOOD, MAX_FOOD)
         weights = [self.brain_weights[name][deciding] for name in BRAIN_PARAMETERS]
         hidden, scores = forward(*weights, inputs)
 
@@ -237,6 +248,11 @@ class Population:
         self._search_indices = np.flatnonzero(self.forest.standing)
         self._search_tree = cKDTree(self.forest.positions[self._search_indices])
 
+    def _speeds(self, chosen, food):
+        """Walking speeds on flat ground of the chosen agents, that ate food today, as Agent.speed."""
+        low, high = self.min_speeds[chosen], self.max_speeds[chosen]
+        return low + (high - low) * (food / MAX_FOOD)
+
     def _walk(self, felled_by):
         """Agent._walk for all the agents."""
         trees = self.target_trees
@@ -250,7 +266,9 @@ class Population:
         moving = np.flatnonzero(self.has_target)
         delta = self.targets[moving] - self.positions[moving]
         lengths = np.hypot(delta[:, 0], delta[:, 1])
-        speeds = self.walking_speeds[moving]
+        food = np.array([self.agents[k].food for k in moving], dtype=float)
+        speeds = self.terrain.walk_speeds(self.positions[moving], self.targets[moving],
+                                          self._speeds(moving, food))
         arrive = lengths <= speeds
         walk = ~arrive
         self.positions[moving[arrive]] = self.targets[moving[arrive]]
