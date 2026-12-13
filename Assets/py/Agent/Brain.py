@@ -3,7 +3,7 @@
 # The NEAREST_TREES_OBSERVED closest trees (type, walking time, food of the fruits, quantity of wood)
 # The spawn point (distance)
 # Quantity of wood in the inventory
-# Food eaten in the day
+# Food of the agent
 
 # Actions are :
 # Move towards one of the NEAREST_TREES_OBSERVED closest trees
@@ -16,6 +16,9 @@ import numpy as np
 
 TREE_TYPES = 6
 NEAREST_TREES_OBSERVED = 8
+HIDDEN_SIZE = 16
+MUTATION_SIGMA = 0.1  # Standard deviation of the noise on a mutated parameter.
+MUTATION_RATE = 0.1   # Probability that a parameter mutates.
 
 # Inputs of each tree: its type as one-hot, the walking time to it, the food of its fruits and its wood.
 TREE_INPUTS = tuple(f"type_{t}" for t in range(TREE_TYPES)) + ("time", "food", "wood")
@@ -24,7 +27,7 @@ INPUTS = tuple(f"tree_{k}_{name}" for k in range(NEAREST_TREES_OBSERVED)
                for name in TREE_INPUTS) + (
     "spawn_time",
     "wood",
-    "food_eaten",
+    "food",
 )
 
 ACTIONS = tuple(f"move_to_tree_{k}" for k in range(NEAREST_TREES_OBSERVED)) + (
@@ -41,7 +44,7 @@ COLLECT_WOOD = NEAREST_TREES_OBSERVED + 2
 DROP_WOOD = NEAREST_TREES_OBSERVED + 3
 
 
-def observation(trees, spawn_time, wood, food_eaten,
+def observation(trees, spawn_time, wood, food,
                 max_time, max_tree_food, max_tree_wood, max_wood, max_food):
     """Returns the inputs of the brain, each in [0, 1].
 
@@ -53,11 +56,11 @@ def observation(trees, spawn_time, wood, food_eaten,
     padded = np.zeros((1, NEAREST_TREES_OBSERVED, 4))
     padded[0, :len(trees)] = trees
     return observations(padded, np.array([len(trees)]), np.array([spawn_time]), np.array([wood]),
-                        np.array([food_eaten]), max_time, max_tree_food, max_tree_wood, max_wood,
+                        np.array([food]), max_time, max_tree_food, max_tree_wood, max_wood,
                         max_food)[0]
 
 
-def observations(trees, counts, spawn_times, wood, food_eaten,
+def observations(trees, counts, spawn_times, wood, food,
                  max_time, max_tree_food, max_tree_wood, max_wood, max_food):
     """observation for m agents together. Returns the (m, len(INPUTS)) inputs.
 
@@ -73,7 +76,7 @@ def observations(trees, counts, spawn_times, wood, food_eaten,
     slots[rows, slots_used, used[:, 0].astype(int)] = 1.0
     slots[rows, slots_used, TREE_TYPES:] = used[:, 1:] / (max_time, max_tree_food, max_tree_wood)
     others = np.column_stack([np.asarray(spawn_times) / max_time, np.asarray(wood) / max_wood,
-                              np.asarray(food_eaten) / max_food])
+                              np.asarray(food) / max_food])
     inputs = np.concatenate([slots.reshape(m, -1), others], axis=1)
     return np.clip(inputs, 0.0, 1.0).astype(np.float32)
 
@@ -140,7 +143,7 @@ class Brain:
         return len(self.hidden_biases)
 
     @staticmethod
-    def init_random(rng, hidden_size=16):
+    def init_random(rng, hidden_size=HIDDEN_SIZE):
         """The weights of each layer have a standard deviation of 1 / sqrt(inputs of the layer)."""
         return Brain(
             rng.normal(0.0, 1.0 / np.sqrt(len(INPUTS)), (hidden_size, len(INPUTS))),
@@ -186,7 +189,7 @@ class Brain:
         self.output_weights += scale * gradient[2]
         self.output_biases += scale * gradient[3]
 
-    def mutate(self, rng, sigma=0.1, rate=0.1):
+    def mutate(self, rng, sigma=MUTATION_SIGMA, rate=MUTATION_RATE):
         """Adds a Gaussian noise of standard deviation sigma to each parameter, with the probability rate."""
         def noisy(values):
             noise = rng.normal(0.0, sigma, values.shape) * (rng.random(values.shape) < rate)

@@ -75,9 +75,9 @@ class Terrain:
         return np.add.reduceat(times, np.cumsum(pieces) - pieces)
 
     def walk_speeds(self, positions, targets, speeds):
-        """Return the speed in m/s of agents that walk from positions toward targets, with the speeds
-        on flat ground. The slope is the slope of the next speeds metres, or of the walk to the target
-        when it is nearer."""
+        """Return the speeds in m/s and the slopes (rise / run) of agents that walk from positions toward
+        targets, with the speeds on flat ground. The slope is the slope of the next speeds metres, or of
+        the walk to the target when it is nearer."""
         delta = targets - positions
         lengths = np.hypot(delta[:, 0], delta[:, 1])
         runs = np.minimum(speeds, lengths)
@@ -85,4 +85,4 @@ class Terrain:
         heights = self.altitude(np.concatenate([positions + delta * parts[:, None], positions]))
         rises = heights[:len(positions)] - heights[len(positions):]
         slopes = np.divide(rises, runs, out=np.zeros_like(rises), where=runs > 0.0)
-        return speeds * slope_factors(slopes)
+        return speeds * slope_factors(slopes), slopes

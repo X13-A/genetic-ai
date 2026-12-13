@@ -7,8 +7,8 @@ from scipy.spatial import cKDTree
 
 sys.path.insert(0, str(Path(__file__).parent / "Agent"))  # The agent modules import each other by name.
 
-from Agent import (MAX_FOOD, MAX_TIME, MAX_TREE_FOOD, MAX_TREE_WOOD, MAX_WOOD,  # noqa: E402
-                   STEP_SCORE)
+from Agent import (FOOD_DECAY_OVERNIGHT, FOOD_DECAY_PER_DAY, MAX_FOOD, MAX_TIME,  # noqa: E402
+                   MAX_TREE_FOOD, MAX_TREE_WOOD, MAX_WOOD, STEP_SCORE)
 from Brain import (COLLECT_FRUIT, COLLECT_WOOD, DROP_WOOD, MOVE_TO_SPAWN, NEAREST_TREES_OBSERVED,  # noqa: E402
                    allowed_actions_many, choose, forward, observations)
 
@@ -18,14 +18,14 @@ BRAIN_PARAMETERS = ("hidden_weights", "hidden_biases", "output_weights", "output
 class Population:
     """The agents of a simulation, updated together.
 
-    update(action_duration) gives the same results, bit for bit, as agent.update(forest, action_duration)
-    for each agent in the list order. The walk, the score and the brains of all the
-    agents are numpy arrays. The agents that decide in the same iteration observe the forest and use
-    their brains together, then act one after the other.
+    update(day_duration, action_duration) gives the same results, bit for bit, as
+    agent.update(forest, terrain, day_duration, action_duration) for each agent in the list order. The
+    walk, the score and the brains of all the agents are numpy arrays. The agents that decide in the same
+    iteration observe the forest and use their brains together, then act one after the other.
 
-    During the life of a Population, its arrays hold the state of the walk and of the score. The brain
-    of each agent uses views of the stacked weights. Call finish at the end to write the state back in
-    the agents.
+    During the life of a Population, its arrays hold the food and the state of the walk and of the
+    score. The brain of each agent uses views of the stacked weights. Call finish at the end to write
+    the state back in the agents.
     """
 
     def __init__(self, agents, forest, terrain):
@@ -41,6 +41,9 @@ class Population:
         self.target_trees = np.array([-1 if agent._target_tree is None else agent._target_tree
                                       for agent in agents])
         self.action_updates = np.array([agent._action_updates for agent in agents])
+        self.food = np.array([agent.food for agent in agents], dtype=float)
+        self.walk_speeds = np.array([agent.walk_speed for agent in agents], dtype=float)
+        self.slopes = np.array([agent.slope for agent in agents], dtype=float)
         self.min_speeds = np.array([agent.min_speed for agent in agents], dtype=float)
         self.max_speeds = np.array([agent.max_speed for agent in agents], dtype=float)
         self.tree_detection_radii = np.array([agent.tree_detection_radius for agent in agents], dtype=float)
@@ -69,9 +72,13 @@ class Population:
             agent.update_brain()
         self.has_decision[:] = False
 
-    def update(self, action_duration=1):
+    def new_day(self):
+        self.food = np.maximum(self.food - FOOD_DECAY_OVERNIGHT, 0.0)
+
+    def update(self, day_duration, action_duration=1):
         """One second for all the agents, as Agent.update. Returns the indices of the agents that decided
         a new action."""
+        self.food = np.maximum(self.food - FOOD_DECAY_PER_DAY / day_duration, 0.0)
         time_out = (self.action_updates >= action_duration if action_duration is not None
                     else np.zeros(len(self.agents), dtype=bool))
         deciding = np.flatnonzero(~self.has_target | time_out)
@@ -96,6 +103,9 @@ class Population:
             agent.target = tuple(self.targets[k]) if self.has_target[k] else None
             agent._target_tree = int(self.target_trees[k]) if self.target_trees[k] >= 0 else None
             agent._action_updates = int(self.action_updates[k])
+            agent.food = float(self.food[k])
+            agent.walk_speed = float(self.walk_speeds[k])
+            agent.slope = float(self.slopes[k])
             agent.total_score = float(self.total_scores[k])
 
     def _write_decisions(self):
@@ -136,6 +146,7 @@ class Population:
             self.has_target[k] = False
             self.target_trees[k] = -1
             self.action_updates[k] = 0
+            agent.action_tree = None
             food_collected, wood_moved = 0.0, 0.0
             if action < NEAREST_TREES_OBSERVED:
                 tree = agent_indices[action]
@@ -147,13 +158,15 @@ class Population:
                 self.has_target[k] = True
             elif action == COLLECT_FRUIT:
                 tree = agent._near_tree(agent_indices, agent_trees[:, 1], lambda j: forest.ripe_fruits(j) >= 1)
-                _, food_collected = forest.collect_fruits(tree, MAX_FOOD - agent.food)
-                agent.food += food_collected
+                _, food_collected = forest.collect_fruits(tree, MAX_FOOD - float(self.food[k]))
+                agent.action_tree = tree
+                self.food[k] += food_collected
                 agent.total_food += food_collected
                 changed.add(int(tree))
             elif action == COLLECT_WOOD:
                 tree = agent._near_tree(agent_indices, agent_trees[:, 1], lambda j: forest.trees["wood"][j] > 0.0)
                 carried = min(agent.wood + forest.cut(tree), MAX_WOOD)
+                agent.action_tree = tree
                 wood_moved = carried - agent.wood
                 agent.wood = carried
                 changed.add(int(tree))
@@ -164,6 +177,8 @@ class Population:
                 agent.wood = 0.0
 
             agent.position = tuple(self.positions[k])
+            agent.food = float(self.food[k])
+            agent.action_amount = food_collected + wood_moved
             action_scores[k] += agent.score_action(action, agent_trees, food_collected, wood_moved)
 
             if self.has_decision[k]:
@@ -181,7 +196,7 @@ class Population:
         Agent._act and Agent.decide_action."""
         forest, agents = self.forest, self.agents
         wood = np.array([agents[k].wood for k in deciding])
-        food = np.array([agents[k].food for k in deciding])
+        food = self.food[deciding]
         spawn_distances = np.hypot(*(self.positions[deciding] - self.spawns[deciding]).T)
 
         # The brain gets the walking time to each tree in place of its distance, and to the spawn.
@@ -249,7 +264,7 @@ class Population:
         self._search_tree = cKDTree(self.forest.positions[self._search_indices])
 
     def _speeds(self, chosen, food):
-        """Walking speeds on flat ground of the chosen agents, that ate food today, as Agent.speed."""
+        """Walking speeds on flat ground of the chosen agents, that have food, as Agent.speed."""
         low, high = self.min_speeds[chosen], self.max_speeds[chosen]
         return low + (high - low) * (food / MAX_FOOD)
 
@@ -266,9 +281,12 @@ class Population:
         moving = np.flatnonzero(self.has_target)
         delta = self.targets[moving] - self.positions[moving]
         lengths = np.hypot(delta[:, 0], delta[:, 1])
-        food = np.array([self.agents[k].food for k in moving], dtype=float)
-        speeds = self.terrain.walk_speeds(self.positions[moving], self.targets[moving],
-                                          self._speeds(moving, food))
+        speeds, slopes = self.terrain.walk_speeds(self.positions[moving], self.targets[moving],
+                                                  self._speeds(moving, self.food[moving]))
+        self.walk_speeds[:] = 0.0
+        self.slopes[:] = 0.0
+        self.walk_speeds[moving] = speeds
+        self.slopes[moving] = slopes
         arrive = lengths <= speeds
         walk = ~arrive
         self.positions[moving[arrive]] = self.targets[moving[arrive]]

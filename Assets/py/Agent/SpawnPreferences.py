@@ -3,9 +3,11 @@ import numpy as np
 from scipy import ndimage
 
 FEATURES = ("altitude", "slope", "wind_mean", "coast_distance")
+FEATURE_BLUR = 6.0     # Standard deviation of the blur of the feature maps, in pixels.
+MUTATION_SIGMA = 0.05  # Standard deviation of the noise on the targets and the weights.
 
 
-def build_features(height, slope, wind_mean, island_mask, blur=6.0):
+def build_features(height, slope, wind_mean, island_mask, blur=FEATURE_BLUR):
     """Returns the feature maps (F, H, W) in [0, 1] and the island mask (H, W) as bool.
 
     The inputs are (H, W) arrays in [0, 1]. The blur makes the score change slowly, thus a small
@@ -46,7 +48,7 @@ class SpawnPreferences:
         y, x = np.unravel_index(np.argmax(score), score.shape)
         return int(x), int(y)
 
-    def mutate(self, rng, sigma=0.05):
+    def mutate(self, rng, sigma=MUTATION_SIGMA):
         targets = self.targets + rng.normal(0.0, sigma, self.targets.shape)
         weights = self.weights + rng.normal(0.0, sigma, self.weights.shape)
         return SpawnPreferences(targets, weights)

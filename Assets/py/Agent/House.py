@@ -23,12 +23,17 @@ LEEWARD_CP = -0.3       # Pressure coefficient on a face that points away from t
 # Mass of the house for each m³ of its volume, in kg/m³, when plot gets no mass.
 MASS_PER_VOLUME = 150.0
 # Mass of 1 unit of wood in a house, in kg.
-MASS_PER_WOOD = 20.0
+MASS_PER_WOOD = 150.0
 # Brightness of the faces that look along -x, +x, -y, +y, -z, +z in the plots. The y axis is up.
 FACE_LIGHT = (0.70, 0.85, 0.45, 1.00, 0.60, 0.80)
 
 # Interior of the first generation, in voxels. 1/8 of the grid is 8 m³ in a 4 m cube, as in Unity.
 MIN_INTERIOR = HOUSE_SIZE ** 3 // 8
+
+# Gaussian blobs in the field of a random house of the first generation.
+BLOB_COUNT = 4
+# Blur of the field of a crossover child, in voxels. Zero gives no blur.
+CROSSOVER_SMOOTHING = 1.0
 
 # Maximum number of attempts to generate a random house with enough interior.
 _MAX_ATTEMPTS = 100
@@ -44,7 +49,7 @@ class House:
         self.grid = grid
 
     @staticmethod
-    def blobs(rng, blob_count=4, min_interior=MIN_INTERIOR):
+    def blobs(rng, blob_count=BLOB_COUNT, min_interior=MIN_INTERIOR):
         """A smooth random shape with at least min_interior voxels of closed interior.
 
         The field is a sum of Gaussian blobs. The shape is the set of voxels with the highest field
@@ -101,6 +106,10 @@ class House:
         """Returns the volume in m³ of the built house (see shape)."""
         return int(self.shape().sum()) * VOXEL_SIZE_M ** 3
 
+    def wood_needed(self):
+        """Returns the wood that gives the house its full mass, MASS_PER_VOLUME * volume."""
+        return MASS_PER_VOLUME * self.volume() / MASS_PER_WOOD
+
     def wind_safety_factors(self, direction_degrees, speed, mass):
         """Returns the safety factor of the built house for each failure mode, as a dict with the keys
         "sliding", "uplift" and "overturning".
@@ -142,7 +151,7 @@ class House:
         return {mode: float(pressure / wind_pressure) for mode, pressure in critical.items()}
 
     @staticmethod
-    def crossover(a, b, rng, t=None, smoothing=1.0):
+    def crossover(a, b, rng, t=None, smoothing=CROSSOVER_SMOOTHING):
         """Returns a shape between the two parents: the interpolation of their signed distance fields.
 
         The two parents first move on x and z until their centers are at the same point. Thus the child

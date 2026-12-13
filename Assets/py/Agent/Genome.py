@@ -1,4 +1,4 @@
-from SpawnPreferences import SpawnPreferences
+from SpawnPreferences import MUTATION_SIGMA as SPAWN_MUTATION_SIGMA, SpawnPreferences
 from House import House
 from Brain import Brain
 
@@ -15,7 +15,7 @@ class Genome:
     def init_random(rng):
         return Genome(SpawnPreferences.init_random(rng), House.blobs(rng), Brain.init_random(rng))
 
-    def mutate(self, rng, sigma=0.05):
+    def mutate(self, rng, sigma=SPAWN_MUTATION_SIGMA):
         """sigma is the mutation of the spawn preferences. The house and the brain use their own defaults."""
         return Genome(self.spawn_prefs.mutate(rng, sigma), self.house.mutate(rng), self.brain.mutate(rng))
 
