@@ -4,23 +4,23 @@ import numpy as np
 
 from Genome import Genome
 from Brain import (observation, allowed_actions, ACTIONS, NEAREST_TREES_OBSERVED, MOVE_TO_SPAWN,
-                   COLLECT_FRUIT, COLLECT_LOG, DROP_LOG)
+                   COLLECT_FRUIT, COLLECT_WOOD, DROP_WOOD)
 
 
 
 # Distance, in metres, that gives the input 1. A tree or a spawn that is farther also gives 1.
 MAX_DISTANCE = 500.0
 
-# Highest fruit_max and wood_max in species.json.
-MAX_TREE_FRUITS = 60.0
+# Highest fruit_max * food_per_fruit and highest wood_max in species.json.
+MAX_TREE_FOOD = 60.0
 MAX_TREE_WOOD = 40.0
 
 # Score of each event, for the learning of the brain.
 FOOD_SCORE = 1.0        # For each unit of food eaten.
-LOG_SCORE = 0.5         # For each log taken from a tree.
-DROP_LOG_SCORE = 2.0    # For each log put in the house.
-LOG_WEIGHT_SCORE = 0.5  # For a move with logs: plus toward the house, minus toward a tree. See _log_weight_score.
-HUNGER_SCORE = 1.0      # For a move to a tree with fruits when the agent is hungry.
+WOOD_SCORE = 0.5         # For each unit of wood collected from a tree.
+DROP_WOOD_SCORE = 2.0    # For each unit of wood put in the house.
+WOOD_WEIGHT_SCORE = 0.5  # For a move with wood: plus toward the house, minus toward a tree. See _wood_weight_score.
+HUNGER_SCORE = 1.0      # For a move to a tree with food when the agent is hungry.
 STEP_SCORE = 0.0        # At each iteration. A negative value is a cost of time.
 
 # Largest norm of the mean gradient in one brain update. A larger gradient is scaled down.
@@ -33,8 +33,8 @@ WORLD_SIZE_M = 20000.0
 # Agent settings
 TREE_DETECTION_RADIUS = 5.0
 HOUSE_DETECTION_RADIUS = 5.0
-MAX_LOGS = 5
-MAX_FOOD = 5
+MAX_WOOD = 5.0  # Most wood that the agent can carry.
+MAX_FOOD = 5.0  # Most food that the agent eats in one day.
 WALKING_SPEED = 1.4
 
 # Brain settings
@@ -76,11 +76,11 @@ class Agent:
         self.walking_speed = walking_speed
         self.tree_detection_radius = tree_detection_radius
         self.house_detection_radius = house_detection_radius
-        self.logs = 0
-        self.house_logs = 0
+        self.wood = 0.0          # Wood that the agent carries.
+        self.house_wood = 0.0    # Wood in the house.
         self.house_volume = self.genome.house.volume()
-        self.food = 0            # Fruits eaten today.
-        self.total_food = 0.0    # Food of all the fruits eaten since the spawn.
+        self.food = 0.0          # Food eaten today.
+        self.total_food = 0.0    # Food eaten since the spawn.
         self.spawn_coords = None
         self.spawn_pixel = None  # (col, row) of the spawn in the maps.
         self.position = None
@@ -127,7 +127,7 @@ class Agent:
         self.position = self.spawn_coords
 
     def new_day(self):
-        self.food = 0
+        self.food = 0.0
 
     def update(self, forest, action_duration=1):
         """Do one second, then walk for 1 s if the action is a move.
@@ -184,17 +184,17 @@ class Agent:
         """Draw an allowed action with the probabilities of the brain, and return its index in
         Brain.ACTIONS.
 
-        tree_observations is the (n, 4) array of Forest.observe: (species, distance, fruits, wood) for
+        tree_observations is the (n, 4) array of Forest.observe: (species, distance, food, wood) for
         each tree, with the nearest tree first.
         """
         spawn_distance = distance(self.position, self.spawn_coords)
         inputs = observation(
-            tree_observations, spawn_distance, self.logs, self.food,
+            tree_observations, spawn_distance, self.wood, self.food,
             max_distance=MAX_DISTANCE,
-            max_tree_fruits=MAX_TREE_FRUITS,
+            max_tree_food=MAX_TREE_FOOD,
             max_tree_wood=MAX_TREE_WOOD,
-            max_logs=MAX_LOGS,
-            max_fruits_eaten=MAX_FOOD,
+            max_wood=MAX_WOOD,
+            max_food=MAX_FOOD,
         )
         action, decision = self.brain.sample(inputs, allowed, self.rng)
         self._decisions.append(decision)
@@ -207,23 +207,23 @@ class Agent:
         indices, trees = forest.observe(self.position, NEAREST_TREES_OBSERVED)
         distances = trees[:, 1]
         fruit_tree = self._near_tree(indices, distances, lambda i: forest.ripe_fruits(i) >= 1)
-        log_tree = self._near_tree(indices, distances, lambda i: forest.trees["wood"][i] >= 1.0)
+        wood_tree = self._near_tree(indices, distances, lambda i: forest.trees["wood"][i] > 0.0)
         near_house = distance(self.position, self.spawn_coords) <= self.house_detection_radius
 
         allowed = allowed_actions(
             len(trees),
             near_fruit_tree=fruit_tree is not None and self.food < MAX_FOOD,
-            near_tree=log_tree is not None,
-            near_house=near_house and self.logs > 0,
-            logs=self.logs,
-            max_logs=MAX_LOGS,
+            near_tree=wood_tree is not None,
+            near_house=near_house and self.wood > 0.0,
+            wood=self.wood,
+            max_wood=MAX_WOOD,
         )
         action = self.decide_action(trees, allowed)
         self.action_counts[action] += 1
         self.action = action
         self.target = None
         self._target_tree = None
-        fruits_eaten, food_collected = 0, 0.0
+        food_collected, wood_moved = 0.0, 0.0
 
         if action < NEAREST_TREES_OBSERVED:  # Move to the tree k of the list.
             self._target_tree = indices[action]
@@ -231,43 +231,46 @@ class Agent:
         elif action == MOVE_TO_SPAWN:
             self.target = self.spawn_coords
         elif action == COLLECT_FRUIT:  # Collect fruits from the nearest fruit tree.
-            fruits_eaten, food_collected = forest.collect_fruits(fruit_tree, MAX_FOOD - self.food)
-            self.food += fruits_eaten
+            _, food_collected = forest.collect_fruits(fruit_tree, MAX_FOOD - self.food)
+            self.food += food_collected
             self.total_food += food_collected
-        elif action == COLLECT_LOG:  # Collect a log from the nearest tree.
-            forest.take_log(log_tree)
-            self.logs += 1
-        elif action == DROP_LOG:  # Drop a log in the house.
-            self.logs -= 1
-            self.house_logs += 1
+        elif action == COLLECT_WOOD:  # Cut the nearest tree. The wood that the agent cannot carry is lost.
+            carried = min(self.wood + forest.cut(wood_tree), MAX_WOOD)
+            wood_moved = carried - self.wood
+            self.wood = carried
+        elif action == DROP_WOOD:  # Drop all the wood in the house.
+            wood_moved = self.wood
+            self.house_wood += wood_moved
+            self.wood = 0.0
 
-        self._score += self.score_action(action, trees, fruits_eaten, food_collected)
+        self._score += self.score_action(action, trees, food_collected, wood_moved)
 
-    def score_action(self, action, trees, fruits_eaten=0, food_collected=0.0):
+    def score_action(self, action, trees, food_collected=0.0, wood_moved=0.0):
         """Return the score of an action that the agent did, after the action. trees is the array of
-        Forest.observe. fruits_eaten and food_collected are the fruits and their food."""
+        Forest.observe. food_collected is the food of the fruits collected. wood_moved is
+        the wood collected or dropped."""
         if action < NEAREST_TREES_OBSERVED:
-            _, tree_distance, fruits, _ = trees[action]
-            score = -self._log_weight_score(tree_distance)
-            if fruits > 0 and self.food < MAX_FOOD:
+            _, tree_distance, tree_food, _ = trees[action]
+            score = -self._wood_weight_score(tree_distance)
+            if tree_food > 0 and self.food < MAX_FOOD:
                 score += HUNGER_SCORE
             return score
         if action == MOVE_TO_SPAWN:
-            return self._log_weight_score(distance(self.position, self.spawn_coords))
+            return self._wood_weight_score(distance(self.position, self.spawn_coords))
         if action == COLLECT_FRUIT:
-            hunger = (MAX_FOOD - (self.food - fruits_eaten)) / MAX_FOOD  # Before the meal.
+            hunger = (MAX_FOOD - (self.food - food_collected)) / MAX_FOOD  # Before the meal.
             return FOOD_SCORE * food_collected * hunger
-        if action == COLLECT_LOG:
-            return LOG_SCORE
-        if action == DROP_LOG:
-            return DROP_LOG_SCORE
+        if action == COLLECT_WOOD:
+            return WOOD_SCORE * wood_moved
+        if action == DROP_WOOD:
+            return DROP_WOOD_SCORE * wood_moved
         return 0.0
 
-    def _log_weight_score(self, length):
-        """Score of a walk of length metres with the logs that the agent carries. It grows with the
-        logs and the length, and it is 2 times larger when the agent cannot carry more logs."""
-        full = 2.0 if self.logs >= MAX_LOGS else 1.0
-        return LOG_WEIGHT_SCORE * (self.logs / MAX_LOGS) * (length / MAX_DISTANCE) * full
+    def _wood_weight_score(self, length):
+        """Score of a walk of length metres with the wood that the agent carries. It grows with the
+        wood and the length, and it is 2 times larger when the agent cannot carry more wood."""
+        full = 2.0 if self.wood >= MAX_WOOD else 1.0
+        return WOOD_WEIGHT_SCORE * (self.wood / MAX_WOOD) * (length / MAX_DISTANCE) * full
 
     def _near_tree(self, indices, distances, usable):
         """Return the nearest tree in reach for which usable(index) is true, or None."""

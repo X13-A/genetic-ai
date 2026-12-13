@@ -7,8 +7,8 @@ from scipy.spatial import cKDTree
 
 sys.path.insert(0, str(Path(__file__).parent / "Agent"))  # The agent modules import each other by name.
 
-from Agent import MAX_DISTANCE, MAX_FOOD, MAX_LOGS, MAX_TREE_FRUITS, MAX_TREE_WOOD, STEP_SCORE  # noqa: E402
-from Brain import (COLLECT_FRUIT, COLLECT_LOG, DROP_LOG, MOVE_TO_SPAWN, NEAREST_TREES_OBSERVED,  # noqa: E402
+from Agent import MAX_DISTANCE, MAX_FOOD, MAX_TREE_FOOD, MAX_TREE_WOOD, MAX_WOOD, STEP_SCORE  # noqa: E402
+from Brain import (COLLECT_FRUIT, COLLECT_WOOD, DROP_WOOD, MOVE_TO_SPAWN, NEAREST_TREES_OBSERVED,  # noqa: E402
                    allowed_actions_many, choose, forward, observations)
 
 BRAIN_PARAMETERS = ("hidden_weights", "hidden_biases", "output_weights", "output_biases")
@@ -73,7 +73,7 @@ class Population:
                     else np.zeros(len(self.agents), dtype=bool))
         deciding = np.flatnonzero(~self.has_target | time_out)
         action_scores = np.zeros(len(self.agents))
-        felled_by = {}  # Tree that fell in this iteration: the agent that took its last log.
+        felled_by = {}  # Tree cut down in this iteration: the agent that cut it.
         if len(deciding):
             self._act(deciding, action_scores, felled_by)
         self._walk(felled_by)
@@ -113,7 +113,7 @@ class Population:
         indices, trees, counts = self._observe(self.positions[deciding])
         inputs, hidden, probabilities, actions = self._decide(deciding, indices, trees, counts, randoms)
 
-        changed = set()  # Trees with fewer fruits, less wood, or that fell in this iteration.
+        changed = set()  # Trees with fewer fruits or that fell in this iteration.
         for i, k in enumerate(deciding):
             agent = agents[k]
             agent_indices, agent_trees = indices[i, :counts[i]], trees[i, :counts[i]]
@@ -133,7 +133,7 @@ class Population:
             self.has_target[k] = False
             self.target_trees[k] = -1
             self.action_updates[k] = 0
-            fruits_eaten, food_collected = 0, 0.0
+            food_collected, wood_moved = 0.0, 0.0
             if action < NEAREST_TREES_OBSERVED:
                 tree = agent_indices[action]
                 self.target_trees[k] = tree
@@ -144,24 +144,24 @@ class Population:
                 self.has_target[k] = True
             elif action == COLLECT_FRUIT:
                 tree = agent._near_tree(agent_indices, agent_trees[:, 1], lambda j: forest.ripe_fruits(j) >= 1)
-                fruits_eaten, food_collected = forest.collect_fruits(tree, MAX_FOOD - agent.food)
-                agent.food += fruits_eaten
+                _, food_collected = forest.collect_fruits(tree, MAX_FOOD - agent.food)
+                agent.food += food_collected
                 agent.total_food += food_collected
                 changed.add(int(tree))
-            elif action == COLLECT_LOG:
-                tree = agent._near_tree(agent_indices, agent_trees[:, 1],
-                                        lambda j: forest.trees["wood"][j] >= 1.0)
-                forest.take_log(tree)
-                agent.logs += 1
+            elif action == COLLECT_WOOD:
+                tree = agent._near_tree(agent_indices, agent_trees[:, 1], lambda j: forest.trees["wood"][j] > 0.0)
+                carried = min(agent.wood + forest.cut(tree), MAX_WOOD)
+                wood_moved = carried - agent.wood
+                agent.wood = carried
                 changed.add(int(tree))
-                if not forest.standing[tree]:
-                    felled_by[int(tree)] = k
-            elif action == DROP_LOG:
-                agent.logs -= 1
-                agent.house_logs += 1
+                felled_by[int(tree)] = k
+            elif action == DROP_WOOD:
+                wood_moved = agent.wood
+                agent.house_wood += wood_moved
+                agent.wood = 0.0
 
             agent.position = tuple(self.positions[k])
-            action_scores[k] += agent.score_action(action, agent_trees, fruits_eaten, food_collected)
+            action_scores[k] += agent.score_action(action, agent_trees, food_collected, wood_moved)
 
             if self.has_decision[k]:
                 agent._decision_scores[-1] = float(self.decision_scores[k])
@@ -177,12 +177,12 @@ class Population:
         """Brain inputs, hidden values, action probabilities and actions of the deciding agents, as in
         Agent._act and Agent.decide_action."""
         forest, agents = self.forest, self.agents
-        logs = np.array([agents[k].logs for k in deciding])
+        wood = np.array([agents[k].wood for k in deciding])
         food = np.array([agents[k].food for k in deciding])
         spawn_distances = np.hypot(*(self.positions[deciding] - self.spawns[deciding]).T)
 
-        inputs = observations(trees, counts, spawn_distances, logs, food, MAX_DISTANCE, MAX_TREE_FRUITS,
-                              MAX_TREE_WOOD, MAX_LOGS, MAX_FOOD)
+        inputs = observations(trees, counts, spawn_distances, wood, food, MAX_DISTANCE, MAX_TREE_FOOD,
+                              MAX_TREE_WOOD, MAX_WOOD, MAX_FOOD)
         weights = [self.brain_weights[name][deciding] for name in BRAIN_PARAMETERS]
         hidden, scores = forward(*weights, inputs)
 
@@ -191,16 +191,16 @@ class Population:
         in_reach = ((np.arange(NEAREST_TREES_OBSERVED) < counts[:, None])
                     & (trees[:, :, 1] <= self.tree_detection_radii[deciding][:, None]))
         near_fruit_tree = (in_reach & (forest.fruits[indices] >= 1.0)).any(axis=1)
-        near_tree = (in_reach & (forest.trees["wood"][indices] >= 1.0)).any(axis=1)
+        near_tree = (in_reach & (forest.trees["wood"][indices] > 0.0)).any(axis=1)
         near_house = spawn_distances <= self.house_detection_radii[deciding]
         allowed = allowed_actions_many(counts, near_fruit_tree & (food < MAX_FOOD), near_tree,
-                                       near_house & (logs > 0), logs, MAX_LOGS)
+                                       near_house & (wood > 0.0), wood, MAX_WOOD)
         actions, probabilities = choose(scores, allowed, randoms)
         return inputs, hidden, probabilities, actions
 
     def _observe(self, points):
         """Forest.observe for each point. Returns the indices (m, n) of the n nearest standing trees,
-        their (species, distance, fruits, wood) (m, n, 4), and the number of trees of each point, with
+        their (species, distance, food, wood) (m, n, 4), and the number of trees of each point, with
         n = NEAREST_TREES_OBSERVED."""
         forest, n, m = self.forest, NEAREST_TREES_OBSERVED, len(points)
         indices = np.zeros((m, n), dtype=int)
@@ -227,7 +227,7 @@ class Population:
         indices[rows, slots] = kept
         trees[rows, slots, 0] = forest.trees["species"][kept]
         trees[rows, slots, 1] = distances[rows, columns]
-        trees[rows, slots, 2] = np.floor(forest.fruits[kept])
+        trees[rows, slots, 2] = np.floor(forest.fruits[kept]) * forest.trees["food_per_fruit"][kept]
         trees[rows, slots, 3] = forest.trees["wood"][kept]
         counts[complete] = np.minimum(standing_counts[complete], n)
         return indices, trees, counts

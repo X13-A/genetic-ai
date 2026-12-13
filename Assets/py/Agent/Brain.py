@@ -1,63 +1,64 @@
 # Code of the agent's brain, which is the part that decides what to do based on
 # Env inputs :
-# The NEAREST_TREES_OBSERVED closest trees (type, distance, number of fruits, quantity of wood)
+# The NEAREST_TREES_OBSERVED closest trees (type, distance, food of the fruits, quantity of wood)
 # The spawn point (distance)
-# Number of tree log in the inventory
-# Number of fruits eaten in the day
+# Quantity of wood in the inventory
+# Food eaten in the day
 
 # Actions are :
 # Move towards one of the NEAREST_TREES_OBSERVED closest trees
 # Move towards the spawn point
 # Collect fruit (possible only if the agent is close enough to a tree with fruits)
-# Collect log (possible only if the agent is close enough to a tree and its inventory is not full)
-# Drop log (possible only if the agent is close enough to the house)
+# Cut a tree and collect its wood (possible only if the agent is close enough to a tree with wood and its
+# inventory is not full)
+# Drop all the wood in the house (possible only if the agent is close enough to the house and carries wood)
 import numpy as np
 
 TREE_TYPES = 6
 NEAREST_TREES_OBSERVED = 8
 
-# Inputs of each tree: its type as one-hot, its distance, its fruits and its wood.
-TREE_INPUTS = tuple(f"type_{t}" for t in range(TREE_TYPES)) + ("distance", "fruits", "wood")
+# Inputs of each tree: its type as one-hot, its distance, the food of its fruits and its wood.
+TREE_INPUTS = tuple(f"type_{t}" for t in range(TREE_TYPES)) + ("distance", "food", "wood")
 
 INPUTS = tuple(f"tree_{k}_{name}" for k in range(NEAREST_TREES_OBSERVED)
                for name in TREE_INPUTS) + (
     "spawn_distance",
-    "logs",
-    "fruits_eaten",
+    "wood",
+    "food_eaten",
 )
 
 ACTIONS = tuple(f"move_to_tree_{k}" for k in range(NEAREST_TREES_OBSERVED)) + (
     "move_to_spawn",
     "collect_fruit",
-    "collect_log",
-    "drop_log",
+    "collect_wood",
+    "drop_wood",
 )
 
 # Index of each action in ACTIONS. Move to the tree k of the list is the action k.
 MOVE_TO_SPAWN = NEAREST_TREES_OBSERVED
 COLLECT_FRUIT = NEAREST_TREES_OBSERVED + 1
-COLLECT_LOG = NEAREST_TREES_OBSERVED + 2
-DROP_LOG = NEAREST_TREES_OBSERVED + 3
+COLLECT_WOOD = NEAREST_TREES_OBSERVED + 2
+DROP_WOOD = NEAREST_TREES_OBSERVED + 3
 
 
-def observation(trees, spawn_distance, logs, fruits_eaten,
-                max_distance, max_tree_fruits, max_tree_wood, max_logs, max_fruits_eaten):
+def observation(trees, spawn_distance, wood, food_eaten,
+                max_distance, max_tree_food, max_tree_wood, max_wood, max_food):
     """Returns the inputs of the brain, each in [0, 1].
 
-    trees is an (n, 4) array of (type, distance, fruits, wood), with the nearest tree first. Only the
+    trees is an (n, 4) array of (type, distance, food, wood), with the nearest tree first. Only the
     first NEAREST_TREES_OBSERVED trees are used. An empty slot has no type, the maximum distance, no
-    fruits and no wood.
+    food and no wood.
     """
     trees = trees[:NEAREST_TREES_OBSERVED]
     padded = np.zeros((1, NEAREST_TREES_OBSERVED, 4))
     padded[0, :len(trees)] = trees
-    return observations(padded, np.array([len(trees)]), np.array([spawn_distance]), np.array([logs]),
-                        np.array([fruits_eaten]), max_distance, max_tree_fruits, max_tree_wood, max_logs,
-                        max_fruits_eaten)[0]
+    return observations(padded, np.array([len(trees)]), np.array([spawn_distance]), np.array([wood]),
+                        np.array([food_eaten]), max_distance, max_tree_food, max_tree_wood, max_wood,
+                        max_food)[0]
 
 
-def observations(trees, counts, spawn_distances, logs, fruits_eaten,
-                 max_distance, max_tree_fruits, max_tree_wood, max_logs, max_fruits_eaten):
+def observations(trees, counts, spawn_distances, wood, food_eaten,
+                 max_distance, max_tree_food, max_tree_wood, max_wood, max_food):
     """observation for m agents together. Returns the (m, len(INPUTS)) inputs.
 
     trees is (m, NEAREST_TREES_OBSERVED, 4). Only the first counts[k] trees of agent k are used. The
@@ -70,9 +71,9 @@ def observations(trees, counts, spawn_distances, logs, fruits_eaten,
     rows, slots_used = np.nonzero(filled)
     used = trees[rows, slots_used]
     slots[rows, slots_used, used[:, 0].astype(int)] = 1.0
-    slots[rows, slots_used, TREE_TYPES:] = used[:, 1:] / (max_distance, max_tree_fruits, max_tree_wood)
-    others = np.column_stack([np.asarray(spawn_distances) / max_distance, np.asarray(logs) / max_logs,
-                              np.asarray(fruits_eaten) / max_fruits_eaten])
+    slots[rows, slots_used, TREE_TYPES:] = used[:, 1:] / (max_distance, max_tree_food, max_tree_wood)
+    others = np.column_stack([np.asarray(spawn_distances) / max_distance, np.asarray(wood) / max_wood,
+                              np.asarray(food_eaten) / max_food])
     inputs = np.concatenate([slots.reshape(m, -1), others], axis=1)
     return np.clip(inputs, 0.0, 1.0).astype(np.float32)
 
@@ -102,23 +103,23 @@ def choose(scores, allowed, randoms):
     return actions, probabilities
 
 
-def allowed_actions(tree_count, near_fruit_tree, near_tree, near_house, logs, max_logs):
+def allowed_actions(tree_count, near_fruit_tree, near_tree, near_house, wood, max_wood):
     """Returns the actions that the agent can do now, as an array of bool.
 
     tree_count is the number of trees in the list. The agent cannot move to an empty slot.
-    The agent cannot collect a log when it carries max_logs logs.
+    The agent cannot collect wood when it carries max_wood wood.
     """
     return allowed_actions_many(np.array([tree_count]), np.array([near_fruit_tree]), np.array([near_tree]),
-                                np.array([near_house]), np.array([logs]), max_logs)[0]
+                                np.array([near_house]), np.array([wood]), max_wood)[0]
 
 
-def allowed_actions_many(tree_counts, near_fruit_tree, near_tree, near_house, logs, max_logs):
+def allowed_actions_many(tree_counts, near_fruit_tree, near_tree, near_house, wood, max_wood):
     """allowed_actions for m agents together. The arguments are arrays of m values. Returns (m, len(ACTIONS))."""
     allowed = np.ones((len(tree_counts), len(ACTIONS)), dtype=bool)
     allowed[:, :NEAREST_TREES_OBSERVED] = np.arange(NEAREST_TREES_OBSERVED) < tree_counts[:, None]
     allowed[:, COLLECT_FRUIT] = near_fruit_tree
-    allowed[:, COLLECT_LOG] = near_tree & (logs < max_logs)
-    allowed[:, DROP_LOG] = near_house
+    allowed[:, COLLECT_WOOD] = near_tree & (wood < max_wood)
+    allowed[:, DROP_WOOD] = near_house
     return allowed
 
 

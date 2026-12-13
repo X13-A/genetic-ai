@@ -22,8 +22,8 @@ LEEWARD_CP = -0.3       # Pressure coefficient on a face that points away from t
 
 # Mass of the house for each m³ of its volume, in kg/m³, when plot gets no mass.
 MASS_PER_VOLUME = 150.0
-# Mass of one log in a house, in kg: about 0.03 m³ of wood at 600 kg/m³.
-MASS_PER_LOG = 20.0
+# Mass of 1 unit of wood in a house, in kg.
+MASS_PER_WOOD = 20.0
 # Brightness of the faces that look along -x, +x, -y, +y, -z, +z in the plots. The y axis is up.
 FACE_LIGHT = (0.70, 0.85, 0.45, 1.00, 0.60, 0.80)
 
@@ -219,7 +219,6 @@ class House:
 
     def __repr__(self):
         return f"House({self.solid_count} / {self.grid.size} solid voxels)"
-
 
 def _face_quads(solid):
     """Returns the quads (Q, 4, 3) between solid and empty voxels, and the brightness of each quad."""

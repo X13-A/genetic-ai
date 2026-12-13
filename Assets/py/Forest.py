@@ -1,5 +1,6 @@
 # File to load the forest data and create a Forest object
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -14,8 +15,8 @@ COLUMNS = ("id", "species", "species_name", "x_m", "y_m", "col", "row", "height_
 class Forest:
     """The trees of the island. A tree that is cut down stays in the arrays, but is not standing.
 
-    The species file gives the fruit season of each species. When species_path is None, the file is
-    species.json, next to the tree file.
+    The species file gives the fruit season and the highest quantity of wood of each species. When
+    species_path is None, the file is species.json, next to the tree file.
     """
 
     def __init__(self, tree_path, species_path=None):
@@ -28,7 +29,7 @@ class Forest:
 
         if species_path is None:
             species_path = Path(tree_path).with_name("species.json")
-        self.season_start, self.season_end = self.load_seasons(species_path)
+        self.season_start, self.season_end, self.wood_max = self.load_species(species_path)
 
     @staticmethod
     def load_trees(tree_path):
@@ -40,16 +41,29 @@ class Forest:
         return np.atleast_1d(trees)
 
     @staticmethod
-    def load_seasons(species_path):
+    def load_species(species_path):
         """Return the start and the end of the fruit season of each species, as fractions of the year,
-        indexed by species id."""
+        and its highest quantity of wood, indexed by species id."""
         with open(species_path, encoding="utf-8") as file:
             species = json.load(file)
         count = max(s["id"] for s in species) + 1
-        start, end = np.zeros(count), np.zeros(count)
+        start, end, wood_max = np.zeros(count), np.zeros(count), np.zeros(count)
         for s in species:
             start[s["id"]], end[s["id"]] = s["fruit_season_year_fraction"]
-        return start, end
+            wood_max[s["id"]] = s["wood_max"]
+        return start, end, wood_max
+
+    def update(self, cycles_per_year):
+        """Grow the standing trees for one wood cycle. Call it once at the start of each wood cycle.
+
+        Each year, a standing tree gets 1 year of age and wood_quality of wood, up to the wood_max of
+        its species.
+        """
+        trees, standing = self.trees, self.standing
+        trees["age"][standing] += 1.0 / cycles_per_year
+        wood_max = self.wood_max[trees["species"][standing]]
+        grown = trees["wood"][standing] + trees["wood_quality"][standing] / cycles_per_year
+        trees["wood"][standing] = np.maximum(np.minimum(grown, wood_max), trees["wood"][standing])
 
     def grow_fruits(self, cycle, cycles_per_year):
         """Grow the fruits of one fruit cycle. Call it once at the start of each cycle.
@@ -102,34 +116,38 @@ class Forest:
 
     def observe(self, position, n=8):
         """Return the indices of the n nearest standing trees, and an (n, 4) array with the
-        (species, distance, fruits, wood) of each of them: the tree inputs of the brain."""
+        (species, distance, food, wood) of each of them: the tree inputs of the brain. food is the food of
+        the whole fruits of the tree."""
         indices, distances = self.nearest_trees(position, n)
         trees = self.trees[indices]
-        fruits = np.floor(self.fruits[indices])
-        return indices, np.column_stack([trees["species"], distances, fruits, trees["wood"]])
+        food = np.floor(self.fruits[indices]) * trees["food_per_fruit"]
+        return indices, np.column_stack([trees["species"], distances, food, trees["wood"]])
 
-    def take_log(self, tree_index):
-        """Take 1 log from a tree. Return the quality of its wood.
+    def cut(self, tree_index):
+        """Cut down a tree. Return the quantity of wood that it gives: wood * wood_quality."""
+        self._check_standing(tree_index)
+        tree = self.trees[tree_index]
+        wood = float(tree["wood"] * tree["wood_quality"])
+        self.trees["wood"][tree_index] = 0.0
+        self.standing[tree_index] = False
+        self.fruits[tree_index] = 0.0
+        return wood
 
-        The tree falls when it has less than 1 wood. A tree with less than 1 wood gives no log.
+    def collect_fruits(self, tree_index, max_food):
+        """Collect the whole fruits of a tree that give at most max_food food. Return the number of
+        fruits and their food.
+
+        The last fruit can give more food than what is left of max_food. It is collected, but it gives
+        only the food that is left.
         """
         self._check_standing(tree_index)
-        wood = self.trees["wood"]
-        if wood[tree_index] < 1.0:
-            raise ValueError(f"Tree {tree_index} has less than 1 wood.")
-        wood[tree_index] -= 1.0
-        if wood[tree_index] < 1.0:
-            self.standing[tree_index] = False
-            self.fruits[tree_index] = 0.0
-        return float(self.trees["wood_quality"][tree_index])
-
-    def collect_fruits(self, tree_index, max_fruits):
-        """Collect the whole fruits of a tree, at most max_fruits. Return the number of fruits and the
-        food that they give."""
-        self._check_standing(tree_index)
-        fruits = max(0, min(self.ripe_fruits(tree_index), int(max_fruits)))
+        food_per_fruit = float(self.trees["food_per_fruit"][tree_index])
+        if max_food <= 0.0 or food_per_fruit <= 0.0:
+            return 0, 0.0
+        needed = math.ceil(max_food / food_per_fruit - 1e-9)  # The tolerance ignores rounding errors.
+        fruits = min(self.ripe_fruits(tree_index), needed)
         self.fruits[tree_index] -= fruits
-        return fruits, fruits * float(self.trees["food_per_fruit"][tree_index])
+        return fruits, min(fruits * food_per_fruit, max_food)
 
     def _check_standing(self, tree_index):
         if not self.standing[tree_index]:

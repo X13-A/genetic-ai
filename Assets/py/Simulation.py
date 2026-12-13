@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent / "Agent"))  # The agent modules im
 import Brain  # noqa: E402
 from Agent import Agent, MAX_FOOD, WORLD_SIZE_M  # noqa: E402
 from Forest import Forest  # noqa: E402
-from House import MASS_PER_LOG  # noqa: E402
+from House import MASS_PER_WOOD  # noqa: E402
 from Population import Population  # noqa: E402
 from SpawnPreferences import build_features  # noqa: E402
 
@@ -32,9 +32,9 @@ EVENT_TYPE = np.dtype([("iteration", np.int32), ("agent", np.int32), ("action", 
                        ("x", np.float32), ("y", np.float32)])
 # Marker and color of each event in the animation.
 EVENT_STYLES = {Brain.COLLECT_FRUIT: ("o", "orange", "collect fruit"),
-                Brain.COLLECT_LOG: ("^", "saddlebrown", "collect log"),
-                Brain.DROP_LOG: ("s", "black", "drop log")}
-STAT_FIELDS = (("agent", "fitness", "total_food", "house_logs", "logs", "house_volume", "total_score",
+                Brain.COLLECT_WOOD: ("^", "saddlebrown", "collect wood"),
+                Brain.DROP_WOOD: ("s", "black", "drop wood")}
+STAT_FIELDS = (("agent", "fitness", "total_food", "house_wood", "wood", "house_volume", "total_score",
                 "spawn_x", "spawn_y", "wind_mean", "max_wind_speed")
                + tuple(f"max_wind_{mode}" for mode in FAILURE_MODES) + Brain.ACTIONS)
 
@@ -62,6 +62,7 @@ class Simulation:
     DAY_DURATION = 86400            # Iterations in one day. The daily food of the agents resets each day.
     BRAIN_CYCLE_DURATION = 60       # The brains of the agents update every BRAIN_CYCLE_DURATION iterations.
     FRUIT_CYCLE_DURATION = 1440     # The fruit trees grow fruits every FRUIT_CYCLE_DURATION iterations.
+    WOOD_CYCLE_DURATION = 86400     # The trees grow older and grow wood every WOOD_CYCLE_DURATION iterations.
     RECORD_INTERVAL = 10            # The positions of the agents are recorded every RECORD_INTERVAL iterations.
     ACTION_DURATION = 30            # Maximum iterations with the same action. None: no maximum.
     BEST_FRACTION = 0.2             # Part of the agents, with the best fitness, that reproduce.
@@ -73,6 +74,7 @@ class Simulation:
     def __init__(self, maps_folder, data_folder, output_folder, nb_agents=NB_AGENTS,
                  number_of_days=NUMBER_OF_DAYS, day_duration=DAY_DURATION,
                  brain_cycle_duration=BRAIN_CYCLE_DURATION, fruit_cycle_duration=FRUIT_CYCLE_DURATION,
+                 wood_cycle_duration=WOOD_CYCLE_DURATION,
                  record_interval=RECORD_INTERVAL, action_duration=ACTION_DURATION,
                  best_fraction=BEST_FRACTION, wind_direction=WIND_DIRECTION, mode=MODE, seed=None,
                  generation_folder=None):
@@ -82,7 +84,8 @@ class Simulation:
             "maps_folder": str(maps_folder), "data_folder": str(data_folder),
             "output_folder": str(output_folder), "nb_agents": nb_agents, "number_of_days": number_of_days,
             "day_duration": day_duration, "brain_cycle_duration": brain_cycle_duration,
-            "fruit_cycle_duration": fruit_cycle_duration, "record_interval": record_interval,
+            "fruit_cycle_duration": fruit_cycle_duration, "wood_cycle_duration": wood_cycle_duration,
+            "record_interval": record_interval,
             "action_duration": action_duration, "best_fraction": best_fraction,
             "wind_direction": wind_direction, "mode": mode, "seed": seed,
         }
@@ -91,6 +94,7 @@ class Simulation:
         self.day_duration = day_duration
         self.brain_cycle_duration = brain_cycle_duration
         self.fruit_cycle_duration = fruit_cycle_duration
+        self.wood_cycle_duration = wood_cycle_duration
         self.record_interval = record_interval
         self.action_duration = action_duration
         self.iterations = number_of_days * day_duration    # One generation, thus one year.
@@ -180,6 +184,8 @@ class Simulation:
             if iteration % self.fruit_cycle_duration == 0:
                 self.forest.grow_fruits(iteration // self.fruit_cycle_duration,
                                         self.iterations // self.fruit_cycle_duration)
+            if iteration % self.wood_cycle_duration == 0:
+                self.forest.update(self.iterations / self.wood_cycle_duration)
             if iteration % self.brain_cycle_duration == 0:
                 if population is None:
                     for agent in self.agents:
@@ -190,7 +196,7 @@ class Simulation:
                 self.trajectory[iteration // self.record_interval] = self._positions(population)
             if verbose and iteration % max(self.iterations // 10, 1) == 0:
                 print(f"Iteration {iteration}/{self.iterations}: {self.forest.standing.sum()} trees, "
-                      f"{sum(a.house_logs for a in self.agents)} logs in houses, {time.time() - start:.0f} s")
+                      f"{sum(a.house_wood for a in self.agents):.1f} wood in houses, {time.time() - start:.0f} s")
             if population is None:
                 decided = [k for k, agent in enumerate(self.agents) if agent.update(self.forest, self.action_duration)]
             else:
@@ -210,7 +216,7 @@ class Simulation:
         return population.positions
 
     def evaluate(self, agent):
-        """Fitness of an agent: the part of the food that it could eat, plus the logs in its house for
+        """Fitness of an agent: the part of the food that it could eat, plus the wood in its house for
         each m³ of house.
 
         It also puts in agent.max_wind_speeds the resistance of its house, see max_wind_speeds.
@@ -224,17 +230,17 @@ class Simulation:
         """Return, for each failure mode, the highest wind speed in m/s that the house of the agent resists.
 
         At the house, the real wind speed is wind_speed * wind_mean, with wind_mean in [0, 1] from the
-        map at the spawn. The mass of the house is the mass of its logs.
+        map at the spawn. The mass of the house is the mass of its wood.
 
         The safety factor at a speed v is the safety factor at 1 m/s divided by v^2. Thus the house
         fails when the real wind speed is sqrt(safety factor at 1 m/s), and the answer needs no search.
-        A house without logs, or that is not stable, resists no wind (0). A house where wind_mean is 0
+        A house without wood, or that is not stable, resists no wind (0). A house where wind_mean is 0
         resists all the winds (inf).
         """
         col, row = agent.spawn_pixel
         wind_mean = float(self.maps[3][row, col])
         factors = agent.genome.house.wind_safety_factors(self.wind_direction, 1.0,
-                                                          agent.house_logs * MASS_PER_LOG)
+                                                          agent.house_wood * MASS_PER_WOOD)
         if wind_mean <= 0.0:
             return {mode: math.inf for mode in factors}
         return {mode: math.sqrt(factor) / wind_mean for mode, factor in factors.items()}
@@ -264,7 +270,7 @@ class Simulation:
             writer = csv.writer(file)
             writer.writerow(STAT_FIELDS)
             for k, (agent, fitness) in enumerate(zip(self.agents, self.fitness)):
-                writer.writerow([k, fitness, agent.total_food, agent.house_logs, agent.logs,
+                writer.writerow([k, fitness, agent.total_food, agent.house_wood, agent.wood,
                                  agent.house_volume, agent.total_score, *agent.spawn_coords,
                                  self.maps[3][agent.spawn_pixel[1], agent.spawn_pixel[0]],
                                  min(agent.max_wind_speeds.values()),
@@ -276,11 +282,11 @@ class Simulation:
         with open(summary, "a", newline="") as file:
             writer = csv.writer(file)
             if new_file:
-                writer.writerow(("generation", "fitness_mean", "fitness_max", "food_mean", "house_logs_mean",
+                writer.writerow(("generation", "fitness_mean", "fitness_max", "food_mean", "house_wood_mean",
                                  "standing_trees"))
             writer.writerow([self.generation, self.fitness.mean(), self.fitness.max(),
                              np.mean([a.total_food for a in self.agents]),
-                             np.mean([a.house_logs for a in self.agents]), int(self.forest.standing.sum())])
+                             np.mean([a.house_wood for a in self.agents]), int(self.forest.standing.sum())])
 
     @staticmethod
     def load_agents(path):
@@ -289,11 +295,11 @@ class Simulation:
             return pickle.load(file)
 
     def print_stats(self):
-        """Print the logs, the food, the score and the decisions of the agents, by type of action."""
-        house_logs = np.array([a.house_logs for a in self.agents])
+        """Print the wood, the food, the score and the decisions of the agents, by type of action."""
+        house_wood = np.array([a.house_wood for a in self.agents])
         food = np.array([a.total_food for a in self.agents])
         scores = np.array([a.total_score for a in self.agents])
-        print(f"Logs in houses: mean {house_logs.mean():.1f}, max {house_logs.max()}")
+        print(f"Wood in houses: mean {house_wood.mean():.1f}, max {house_wood.max():.1f}")
         print(f"Food eaten: mean {food.mean():.1f}, max {food.max():.1f}")
         print(f"Score: mean {scores.mean():.1f}, max {scores.max():.1f}")
 
@@ -301,9 +307,9 @@ class Simulation:
         action_types = {
             "Move to a tree": counts[:Brain.NEAREST_TREES_OBSERVED].sum(),
             "Move to the house": counts[Brain.MOVE_TO_SPAWN],
-            "Collect log": counts[Brain.COLLECT_LOG],
+            "Collect wood": counts[Brain.COLLECT_WOOD],
             "Collect fruit": counts[Brain.COLLECT_FRUIT],
-            "Drop log": counts[Brain.DROP_LOG],
+            "Drop wood": counts[Brain.DROP_WOOD],
         }
         print("Actions:")
         for name, count in action_types.items():
@@ -322,7 +328,7 @@ class Simulation:
     def plot_trajectories(self, zoom=None, margin=200.0):
         """Map of the island with the trees, the trajectory of each agent and its house.
 
-        The size of a house shows the logs in it. zoom is an agent index: the view shows only the
+        The size of a house shows the wood in it. zoom is an agent index: the view shows only the
         trajectory of that agent.
         """
         fig, ax = plt.subplots(figsize=(12, 12))
@@ -333,7 +339,7 @@ class Simulation:
             ax.plot(self.trajectory[:, k, 0], self.trajectory[:, k, 1], lw=0.8, color=colors[k])
         self._draw_houses(ax, shown, colors)
         self._frame(ax, shown, margin)
-        title = "All agents" if zoom is None else f"Agent {zoom}: {self.agents[zoom].house_logs} logs in its house"
+        title = "All agents" if zoom is None else f"Agent {zoom}: {self.agents[zoom].house_wood:.1f} wood in its house"
         ax.set_title(title)
         ax.legend(loc="lower right")
         plt.show()
@@ -401,11 +407,11 @@ class Simulation:
         ax.scatter(*forest.positions[~forest.standing].T, s=12, c="red", marker="x", label="fallen tree")
 
     def _draw_houses(self, ax, shown, colors):
-        """The house of each shown agent. Its size shows the logs in it."""
+        """The house of each shown agent. Its size shows the wood in it."""
         for k in shown:
-            ax.scatter(*self.agents[k].spawn_coords, s=40 + 20 * self.agents[k].house_logs, color=colors[k],
+            ax.scatter(*self.agents[k].spawn_coords, s=40 + 20 * self.agents[k].house_wood, color=colors[k],
                        marker="s", edgecolors="black", zorder=3)
-        ax.scatter([], [], s=40, c="white", marker="s", edgecolors="black", label="house (size = logs)")
+        ax.scatter([], [], s=40, c="white", marker="s", edgecolors="black", label="house (size = wood)")
 
     def _frame(self, ax, shown, margin):
         """A square view around the trajectories of the shown agents."""
@@ -419,7 +425,7 @@ class Simulation:
     def plot_agent(self, index):
         """Trajectory and house of an agent. wind is as in House.plot."""
         agent = self.agents[index]
-        print(f"Agent {index}: {agent.logs} logs in its inventory, {agent.house_logs} logs in its house, "
+        print(f"Agent {index}: {agent.wood:.1f} wood in its inventory, {agent.house_wood:.1f} wood in its house, "
               f"{agent.total_food:.1f} food eaten, house volume {agent.house_volume:.1f} m³")
         self.plot_trajectories(zoom=index)
-        agent.genome.house.plot(wind=(self.wind_direction, max(agent.max_wind_speeds.values())), mass=MASS_PER_LOG * agent.house_logs)
+        agent.genome.house.plot(wind=(self.wind_direction, max(agent.max_wind_speeds.values())), mass=MASS_PER_WOOD * agent.house_wood)
