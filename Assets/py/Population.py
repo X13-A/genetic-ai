@@ -1,0 +1,259 @@
+# All the agents of a simulation, updated together with numpy.
+import sys
+from pathlib import Path
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+sys.path.insert(0, str(Path(__file__).parent / "Agent"))  # The agent modules import each other by name.
+
+from Agent import MAX_DISTANCE, MAX_FOOD, MAX_LOGS, MAX_TREE_FRUITS, MAX_TREE_WOOD, STEP_SCORE  # noqa: E402
+from Brain import (COLLECT_FRUIT, COLLECT_LOG, DROP_LOG, MOVE_TO_SPAWN, NEAREST_TREES_OBSERVED,  # noqa: E402
+                   allowed_actions_many, choose, forward, observations)
+
+BRAIN_PARAMETERS = ("hidden_weights", "hidden_biases", "output_weights", "output_biases")
+
+
+class Population:
+    """The agents of a simulation, updated together.
+
+    update(action_duration) gives the same results, bit for bit, as agent.update(forest, action_duration)
+    for each agent in the list order. The walk, the score and the brains of all the
+    agents are numpy arrays. The agents that decide in the same iteration observe the forest and use
+    their brains together, then act one after the other.
+
+    During the life of a Population, its arrays hold the state of the walk and of the score. The brain
+    of each agent uses views of the stacked weights. Call finish at the end to write the state back in
+    the agents.
+    """
+
+    def __init__(self, agents, forest):
+        self.agents = agents
+        self.forest = forest
+        self.positions = np.array([agent.position for agent in agents], dtype=float)     # (n, 2), metres.
+        self.spawns = np.array([agent.spawn_coords for agent in agents], dtype=float)
+        self.has_target = np.array([agent.target is not None for agent in agents])
+        self.targets = np.array([agent.target if agent.target is not None else (0.0, 0.0) for agent in agents],
+                                dtype=float)
+        # Tree of the last move to a tree, or -1. As in Agent, it stays after the end of the move.
+        self.target_trees = np.array([-1 if agent._target_tree is None else agent._target_tree
+                                      for agent in agents])
+        self.action_updates = np.array([agent._action_updates for agent in agents])
+        self.walking_speeds = np.array([agent.walking_speed for agent in agents], dtype=float)
+        self.tree_detection_radii = np.array([agent.tree_detection_radius for agent in agents], dtype=float)
+        self.house_detection_radii = np.array([agent.house_detection_radius for agent in agents], dtype=float)
+        self.total_scores = np.array([agent.total_score for agent in agents], dtype=float)
+        # Score and length of the last decision of each agent, while the decision is in the brain cycle.
+        self.has_decision = np.array([bool(agent._decisions) for agent in agents])
+        self.decision_scores = np.array([agent._decision_scores[-1] if agent._decisions else 0.0
+                                         for agent in agents], dtype=float)
+        self.decision_lengths = np.array([agent._decision_lengths[-1] if agent._decisions else 0
+                                          for agent in agents])
+
+        # The brain weights of all the agents, stacked. Each brain gets views of its weights, thus
+        # Agent.update_brain changes the stacks.
+        self.brain_weights = {}
+        for name in BRAIN_PARAMETERS:
+            stack = np.stack([getattr(agent.brain, name) for agent in agents])
+            self.brain_weights[name] = stack
+            for k, agent in enumerate(agents):
+                setattr(agent.brain, name, stack[k])
+        self._build_search_tree()
+
+    def update_brain(self):
+        self._write_decisions()
+        for agent in self.agents:
+            agent.update_brain()
+        self.has_decision[:] = False
+
+    def update(self, action_duration=1):
+        """One second for all the agents, as Agent.update. Returns the indices of the agents that decided
+        a new action."""
+        time_out = (self.action_updates >= action_duration if action_duration is not None
+                    else np.zeros(len(self.agents), dtype=bool))
+        deciding = np.flatnonzero(~self.has_target | time_out)
+        action_scores = np.zeros(len(self.agents))
+        felled_by = {}  # Tree that fell in this iteration: the agent that took its last log.
+        if len(deciding):
+            self._act(deciding, action_scores, felled_by)
+        self._walk(felled_by)
+        self.action_updates += 1
+
+        scores = action_scores + STEP_SCORE
+        self.total_scores += scores
+        self.decision_scores[self.has_decision] += scores[self.has_decision]
+        self.decision_lengths[self.has_decision] += 1
+        return deciding
+
+    def finish(self):
+        """Write the state of the walk and of the score back in the agents."""
+        self._write_decisions()
+        for k, agent in enumerate(self.agents):
+            agent.position = tuple(self.positions[k].tolist())
+            agent.target = tuple(self.targets[k]) if self.has_target[k] else None
+            agent._target_tree = int(self.target_trees[k]) if self.target_trees[k] >= 0 else None
+            agent._action_updates = int(self.action_updates[k])
+            agent.total_score = float(self.total_scores[k])
+
+    def _write_decisions(self):
+        """Put the score and the length of the last decision of each agent in its lists."""
+        for k in np.flatnonzero(self.has_decision):
+            self.agents[k]._decision_scores[-1] = float(self.decision_scores[k])
+            self.agents[k]._decision_lengths[-1] = int(self.decision_lengths[k])
+
+    def _act(self, deciding, action_scores, felled_by):
+        """Observe, decide and act for the deciding agents, in the list order.
+
+        First all the agents observe the forest and use their brains together. Then they act one after
+        the other. An agent that observed a tree that changed in this iteration, before its turn,
+        observes and decides again at its turn.
+        """
+        forest, agents = self.forest, self.agents
+        randoms = np.array([agents[k].rng.random() for k in deciding])
+        indices, trees, counts = self._observe(self.positions[deciding])
+        inputs, hidden, probabilities, actions = self._decide(deciding, indices, trees, counts, randoms)
+
+        changed = set()  # Trees with fewer fruits, less wood, or that fell in this iteration.
+        for i, k in enumerate(deciding):
+            agent = agents[k]
+            agent_indices, agent_trees = indices[i, :counts[i]], trees[i, :counts[i]]
+            decision = (inputs[i], hidden[i], probabilities[i])
+            action = int(actions[i])
+            if changed and not changed.isdisjoint(agent_indices.tolist()):
+                one = deciding[i:i + 1]
+                seen_indices, seen_trees, seen_counts = self._observe(self.positions[one])
+                agent_inputs, agent_hidden, agent_probabilities, agent_actions = self._decide(
+                    one, seen_indices, seen_trees, seen_counts, randoms[i:i + 1])
+                agent_indices, agent_trees = seen_indices[0, :seen_counts[0]], seen_trees[0, :seen_counts[0]]
+                decision = (agent_inputs[0], agent_hidden[0], agent_probabilities[0])
+                action = int(agent_actions[0])
+
+            agent.action_counts[action] += 1
+            agent.action = action
+            self.has_target[k] = False
+            self.target_trees[k] = -1
+            self.action_updates[k] = 0
+            fruits_eaten, food_collected = 0, 0.0
+            if action < NEAREST_TREES_OBSERVED:
+                tree = agent_indices[action]
+                self.target_trees[k] = tree
+                self.targets[k] = forest.positions[tree]
+                self.has_target[k] = True
+            elif action == MOVE_TO_SPAWN:
+                self.targets[k] = self.spawns[k]
+                self.has_target[k] = True
+            elif action == COLLECT_FRUIT:
+                tree = agent._near_tree(agent_indices, agent_trees[:, 1], lambda j: forest.ripe_fruits(j) >= 1)
+                fruits_eaten, food_collected = forest.collect_fruits(tree, MAX_FOOD - agent.food)
+                agent.food += fruits_eaten
+                agent.total_food += food_collected
+                changed.add(int(tree))
+            elif action == COLLECT_LOG:
+                tree = agent._near_tree(agent_indices, agent_trees[:, 1],
+                                        lambda j: forest.trees["wood"][j] >= 1.0)
+                forest.take_log(tree)
+                agent.logs += 1
+                changed.add(int(tree))
+                if not forest.standing[tree]:
+                    felled_by[int(tree)] = k
+            elif action == DROP_LOG:
+                agent.logs -= 1
+                agent.house_logs += 1
+
+            agent.position = tuple(self.positions[k])
+            action_scores[k] += agent.score_action(action, agent_trees, fruits_eaten, food_collected)
+
+            if self.has_decision[k]:
+                agent._decision_scores[-1] = float(self.decision_scores[k])
+                agent._decision_lengths[-1] = int(self.decision_lengths[k])
+            agent._decisions.append(decision + (action,))
+            agent._decision_scores.append(0.0)
+            agent._decision_lengths.append(0)
+            self.has_decision[k] = True
+            self.decision_scores[k] = 0.0
+            self.decision_lengths[k] = 0
+
+    def _decide(self, deciding, indices, trees, counts, randoms):
+        """Brain inputs, hidden values, action probabilities and actions of the deciding agents, as in
+        Agent._act and Agent.decide_action."""
+        forest, agents = self.forest, self.agents
+        logs = np.array([agents[k].logs for k in deciding])
+        food = np.array([agents[k].food for k in deciding])
+        spawn_distances = np.hypot(*(self.positions[deciding] - self.spawns[deciding]).T)
+
+        inputs = observations(trees, counts, spawn_distances, logs, food, MAX_DISTANCE, MAX_TREE_FRUITS,
+                              MAX_TREE_WOOD, MAX_LOGS, MAX_FOOD)
+        weights = [self.brain_weights[name][deciding] for name in BRAIN_PARAMETERS]
+        hidden, scores = forward(*weights, inputs)
+
+        # The distances are in increasing order, thus Agent._near_tree finds a tree if and only if a
+        # usable tree is in reach.
+        in_reach = ((np.arange(NEAREST_TREES_OBSERVED) < counts[:, None])
+                    & (trees[:, :, 1] <= self.tree_detection_radii[deciding][:, None]))
+        near_fruit_tree = (in_reach & (forest.fruits[indices] >= 1.0)).any(axis=1)
+        near_tree = (in_reach & (forest.trees["wood"][indices] >= 1.0)).any(axis=1)
+        near_house = spawn_distances <= self.house_detection_radii[deciding]
+        allowed = allowed_actions_many(counts, near_fruit_tree & (food < MAX_FOOD), near_tree,
+                                       near_house & (logs > 0), logs, MAX_LOGS)
+        actions, probabilities = choose(scores, allowed, randoms)
+        return inputs, hidden, probabilities, actions
+
+    def _observe(self, points):
+        """Forest.observe for each point. Returns the indices (m, n) of the n nearest standing trees,
+        their (species, distance, fruits, wood) (m, n, 4), and the number of trees of each point, with
+        n = NEAREST_TREES_OBSERVED."""
+        forest, n, m = self.forest, NEAREST_TREES_OBSERVED, len(points)
+        indices = np.zeros((m, n), dtype=int)
+        trees = np.zeros((m, n, 4))
+        counts = np.zeros(m, dtype=int)
+        count = min(4 * n, len(self._search_indices))
+        if count == 0:
+            return indices, trees, counts
+        distances, found = self._search_tree.query(points, k=count)
+        distances = distances.reshape(m, count)
+        found = self._search_indices[found.reshape(m, count)]
+        standing = forest.standing[found]
+        standing_counts = standing.sum(axis=1)
+        complete = (standing_counts >= n) | (count == len(self._search_indices))
+        if not complete.all():
+            self._build_search_tree()
+            indices[~complete], trees[~complete], counts[~complete] = self._observe(points[~complete])
+
+        # Keep the first n standing trees of each point.
+        rank = np.cumsum(standing, axis=1) - 1
+        rows, columns = np.nonzero(standing & (rank < n) & complete[:, None])
+        slots = rank[rows, columns]
+        kept = found[rows, columns]
+        indices[rows, slots] = kept
+        trees[rows, slots, 0] = forest.trees["species"][kept]
+        trees[rows, slots, 1] = distances[rows, columns]
+        trees[rows, slots, 2] = np.floor(forest.fruits[kept])
+        trees[rows, slots, 3] = forest.trees["wood"][kept]
+        counts[complete] = np.minimum(standing_counts[complete], n)
+        return indices, trees, counts
+
+    def _build_search_tree(self):
+        """k-d tree of the standing trees, as in Forest."""
+        self._search_indices = np.flatnonzero(self.forest.standing)
+        self._search_tree = cKDTree(self.forest.positions[self._search_indices])
+
+    def _walk(self, felled_by):
+        """Agent._walk for all the agents."""
+        trees = self.target_trees
+        target_fell = self.has_target & (trees >= 0) & ~self.forest.standing[np.maximum(trees, 0)]
+        # An agent before the agent that cut its target tree walked before the tree fell.
+        for tree, cutter in felled_by.items():
+            before = np.flatnonzero(target_fell & (trees == tree))
+            target_fell[before[before < cutter]] = False
+        self.has_target &= ~target_fell
+
+        moving = np.flatnonzero(self.has_target)
+        delta = self.targets[moving] - self.positions[moving]
+        lengths = np.hypot(delta[:, 0], delta[:, 1])
+        speeds = self.walking_speeds[moving]
+        arrive = lengths <= speeds
+        walk = ~arrive
+        self.positions[moving[arrive]] = self.targets[moving[arrive]]
+        step = speeds[walk] / lengths[walk]
+        self.positions[moving[walk]] = self.positions[moving[walk]] + delta[walk] * step[:, None]
+        self.has_target[moving[arrive]] = False

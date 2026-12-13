@@ -1,0 +1,86 @@
+[
+ {
+  "id": 0,
+  "name": "Peach",
+  "latin_name": "Prunus persica",
+  "wood_max": 6,
+  "wood_quality": 0.45,
+  "fruit_max": 60,
+  "food_per_fruit": 1,
+  "fruit_season_year_fraction": [
+   0.33,
+   0.55
+  ],
+  "count": 1440
+ },
+ {
+  "id": 1,
+  "name": "Apple",
+  "latin_name": "Malus domestica",
+  "wood_max": 7,
+  "wood_quality": 0.5,
+  "fruit_max": 50,
+  "food_per_fruit": 1,
+  "fruit_season_year_fraction": [
+   0.5,
+   0.72
+  ],
+  "count": 1249
+ },
+ {
+  "id": 2,
+  "name": "Island Tree",
+  "latin_name": "Phylica arborea",
+  "wood_max": 12,
+  "wood_quality": 0.8,
+  "fruit_max": 0,
+  "food_per_fruit": 1,
+  "fruit_season_year_fraction": [
+   0.25,
+   0.5
+  ],
+  "count": 3455
+ },
+ {
+  "id": 3,
+  "name": "Tree Fern",
+  "latin_name": "Blechnum palmiforme",
+  "wood_max": 2,
+  "wood_quality": 0.15,
+  "fruit_max": 0,
+  "food_per_fruit": 1,
+  "fruit_season_year_fraction": [
+   0.25,
+   0.5
+  ],
+  "count": 5428
+ },
+ {
+  "id": 4,
+  "name": "Pine",
+  "latin_name": "Pinus radiata",
+  "wood_max": 40,
+  "wood_quality": 1,
+  "fruit_max": 0,
+  "food_per_fruit": 1,
+  "fruit_season_year_fraction": [
+   0.25,
+   0.5
+  ],
+  "count": 6861
+ },
+ {
+  "id": 5,
+  "name": "Crowberry",
+  "latin_name": "Empetrum rubrum",
+  "wood_max": 0.3,
+  "wood_quality": 0.05,
+  "fruit_max": 25,
+  "food_per_fruit": 0.15,
+  "fruit_season_year_fraction": [
+   0.3,
+   0.65
+  ],
+  "count": 6267
+ }
+]

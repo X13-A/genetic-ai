@@ -136,3 +136,10 @@ crashlytics-build.properties
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# Evolve run files
+/[Aa]ssets/Runs/
+/[Aa]ssets/Runs.meta
+
+# Python Simulation saves
+/[Aa]ssets/py/data/output/

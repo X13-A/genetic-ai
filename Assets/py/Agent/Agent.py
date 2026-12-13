@@ -1,0 +1,296 @@
+import math
+
+import numpy as np
+
+from Genome import Genome
+from Brain import (observation, allowed_actions, ACTIONS, NEAREST_TREES_OBSERVED, MOVE_TO_SPAWN,
+                   COLLECT_FRUIT, COLLECT_LOG, DROP_LOG)
+
+
+
+# Distance, in metres, that gives the input 1. A tree or a spawn that is farther also gives 1.
+MAX_DISTANCE = 500.0
+
+# Highest fruit_max and wood_max in species.json.
+MAX_TREE_FRUITS = 60.0
+MAX_TREE_WOOD = 40.0
+
+# Score of each event, for the learning of the brain.
+FOOD_SCORE = 1.0        # For each unit of food eaten.
+LOG_SCORE = 0.5         # For each log taken from a tree.
+DROP_LOG_SCORE = 2.0    # For each log put in the house.
+LOG_WEIGHT_SCORE = 0.5  # For a move with logs: plus toward the house, minus toward a tree. See _log_weight_score.
+HUNGER_SCORE = 1.0      # For a move to a tree with fruits when the agent is hungry.
+STEP_SCORE = 0.0        # At each iteration. A negative value is a cost of time.
+
+# Largest norm of the mean gradient in one brain update. A larger gradient is scaled down.
+MAX_GRADIENT_NORM = 1.0
+
+# Map scale, from metadata.json.
+PIXEL_SIZE_M = 19.53125
+WORLD_SIZE_M = 20000.0
+
+# Agent settings
+TREE_DETECTION_RADIUS = 5.0
+HOUSE_DETECTION_RADIUS = 5.0
+MAX_LOGS = 5
+MAX_FOOD = 5
+WALKING_SPEED = 1.4
+
+# Brain settings
+LEARNING_RATE = 0.01
+BASELINE_RATE = 0.05
+
+
+def distance(a, b):
+    """Distance between two (x, y) positions. Population uses the same numpy function, thus it gets the
+    same values."""
+    return float(np.hypot(a[0] - b[0], a[1] - b[1]))
+
+
+def pixel_to_metres(col, row):
+    """Return the (x, y) position in metres of the center of a map pixel. Row 0 is north, and the
+    origin of the metres is the south-west corner."""
+    return (col + 0.5) * PIXEL_SIZE_M, WORLD_SIZE_M - (row + 0.5) * PIXEL_SIZE_M
+
+
+class Agent:
+    """An inhabitant of the island. One update is one second.
+
+    walking_speed is in m/s. The agent can use a tree that is nearer than tree_detection_radius
+    metres, and its house when it is nearer than house_detection_radius metres from its spawn.
+
+    The agent learns during its life with REINFORCE (see update_brain). It learns on a copy of the
+    brain of its genome, thus its children get the brain of its birth.
+
+    If genome is None, the agent gets a random genome.
+    """
+
+    def __init__(self, rng, walking_speed=WALKING_SPEED, tree_detection_radius=TREE_DETECTION_RADIUS, house_detection_radius=HOUSE_DETECTION_RADIUS,
+                 learning_rate=LEARNING_RATE, baseline_rate=BASELINE_RATE, genome=None):
+        self.rng = rng
+        self.genome = Genome.init_random(rng) if genome is None else genome
+        self.brain = self.genome.brain.copy()
+        self.learning_rate = learning_rate
+        self.baseline_rate = baseline_rate
+        self.walking_speed = walking_speed
+        self.tree_detection_radius = tree_detection_radius
+        self.house_detection_radius = house_detection_radius
+        self.logs = 0
+        self.house_logs = 0
+        self.house_volume = self.genome.house.volume()
+        self.food = 0            # Fruits eaten today.
+        self.total_food = 0.0    # Food of all the fruits eaten since the spawn.
+        self.spawn_coords = None
+        self.spawn_pixel = None  # (col, row) of the spawn in the maps.
+        self.position = None
+        self.target = None       # (x, y) that the agent walks to, or None.
+        self._target_tree = None
+        self._action_updates = 0  # Updates since the agent decided its action.
+        self.action_counts = np.zeros(len(ACTIONS), dtype=int)  # Decisions of each action in Brain.ACTIONS.
+        self.action = None  # Last action, an index in Brain.ACTIONS.
+        self.total_score = 0.0
+        self.max_wind_speeds = None  # Highest wind that the house resists, for each failure mode. See Simulation.evaluate.
+        self.mean_score = 0.0    # Baseline: mean score of one iteration, over the last brain cycles.
+        self._score = 0.0        # Score of the events of this iteration.
+        # One item for each decision of this brain cycle: the data of the decision, the score of the
+        # iterations of the decision, and the number of these iterations.
+        self._decisions = []
+        self._decision_scores = []
+        self._decision_lengths = []
+
+    @staticmethod
+    def crossover(a, b, rng):
+        """Return a new agent with the crossover of the genomes of a and b. The child gets the settings
+        of a, and the brains of the genomes, not the brains that a and b learned."""
+        return a._with_genome(Genome.crossover(a.genome, b.genome, rng), rng)
+
+    def mutate(self, rng, sigma=0.05):
+        """Return a new agent with the mutation of the genome of this agent, and the same settings."""
+        return self._with_genome(self.genome.mutate(rng, sigma), rng)
+
+    @staticmethod
+    def make_child(a, b, rng, sigma=0.05):
+        """Return the child of a and b: the crossover of their genomes, then a mutation."""
+        return Agent.crossover(a, b, rng).mutate(rng, sigma)
+
+    def _with_genome(self, genome, rng):
+        """Return a new agent with this genome and the settings of this agent."""
+        return Agent(rng, self.walking_speed, self.tree_detection_radius, self.house_detection_radius,
+                     self.learning_rate, self.baseline_rate, genome=genome)
+
+    def spawn(self, features, inside):
+        """Put the agent at the spawn of its genome. The positions are in metres, as in the forest."""
+        col, row = self.genome.spawn_prefs.spawn(features, inside)
+        self.spawn_pixel = (col, row)
+        self.spawn_coords = pixel_to_metres(col, row)
+        self.position = self.spawn_coords
+
+    def new_day(self):
+        self.food = 0
+
+    def update(self, forest, action_duration=1):
+        """Do one second, then walk for 1 s if the action is a move.
+
+        The agent decides a new action when its action is finished, or when it kept the same action
+        for action_duration updates. A move is finished at the target, or when the target tree falls.
+        The other actions are finished at once. If action_duration is None, the agent keeps its action
+        until it is finished. Returns True if the agent decided a new action.
+        """
+        time_out = action_duration is not None and self._action_updates >= action_duration
+        decided = self.target is None or time_out
+        if decided:
+            self._act(forest)
+            self._action_updates = 0
+        self._walk(forest)
+        self._action_updates += 1
+
+        score = self._score + STEP_SCORE
+        self._score = 0.0
+        self.total_score += score
+        if self._decisions:
+            self._decision_scores[-1] += score
+            self._decision_lengths[-1] += 1
+        return decided
+
+    def update_brain(self):
+        """Update the weights of the brain with REINFORCE. Call it at the end of each brain cycle.
+
+        Each decision of the cycle gets an advantage: the score of the iterations from that decision
+        to the end of the cycle, minus mean_score times the number of these iterations. A decision with
+        a positive advantage becomes more probable, and a decision with a negative advantage becomes
+        less probable.
+        """
+        if not self._decisions:
+            return
+        scores = np.array(self._decision_scores)
+        lengths = np.array(self._decision_lengths)
+        scores_to_go = np.cumsum(scores[::-1])[::-1]
+        lengths_to_go = np.cumsum(lengths[::-1])[::-1]
+        advantages = scores_to_go - self.mean_score * lengths_to_go
+
+        gradient = self.brain.log_prob_gradient(self._decisions, advantages / len(self._decisions))
+        norm = math.sqrt(sum(float((g * g).sum()) for g in gradient))
+        if norm > 0.0:
+            self.brain.add(gradient, self.learning_rate * min(1.0, MAX_GRADIENT_NORM / norm))
+
+        if lengths.sum() > 0:
+            self.mean_score += self.baseline_rate * (scores.sum() / lengths.sum() - self.mean_score)
+        self._decisions.clear()
+        self._decision_scores.clear()
+        self._decision_lengths.clear()
+
+    def decide_action(self, tree_observations, allowed):
+        """Draw an allowed action with the probabilities of the brain, and return its index in
+        Brain.ACTIONS.
+
+        tree_observations is the (n, 4) array of Forest.observe: (species, distance, fruits, wood) for
+        each tree, with the nearest tree first.
+        """
+        spawn_distance = distance(self.position, self.spawn_coords)
+        inputs = observation(
+            tree_observations, spawn_distance, self.logs, self.food,
+            max_distance=MAX_DISTANCE,
+            max_tree_fruits=MAX_TREE_FRUITS,
+            max_tree_wood=MAX_TREE_WOOD,
+            max_logs=MAX_LOGS,
+            max_fruits_eaten=MAX_FOOD,
+        )
+        action, decision = self.brain.sample(inputs, allowed, self.rng)
+        self._decisions.append(decision)
+        self._decision_scores.append(0.0)
+        self._decision_lengths.append(0)
+        return action
+
+    def _act(self, forest):
+        """Observe the nearest trees, decide an action, and do it. A move sets the target of the walk."""
+        indices, trees = forest.observe(self.position, NEAREST_TREES_OBSERVED)
+        distances = trees[:, 1]
+        fruit_tree = self._near_tree(indices, distances, lambda i: forest.ripe_fruits(i) >= 1)
+        log_tree = self._near_tree(indices, distances, lambda i: forest.trees["wood"][i] >= 1.0)
+        near_house = distance(self.position, self.spawn_coords) <= self.house_detection_radius
+
+        allowed = allowed_actions(
+            len(trees),
+            near_fruit_tree=fruit_tree is not None and self.food < MAX_FOOD,
+            near_tree=log_tree is not None,
+            near_house=near_house and self.logs > 0,
+            logs=self.logs,
+            max_logs=MAX_LOGS,
+        )
+        action = self.decide_action(trees, allowed)
+        self.action_counts[action] += 1
+        self.action = action
+        self.target = None
+        self._target_tree = None
+        fruits_eaten, food_collected = 0, 0.0
+
+        if action < NEAREST_TREES_OBSERVED:  # Move to the tree k of the list.
+            self._target_tree = indices[action]
+            self.target = tuple(forest.positions[self._target_tree])
+        elif action == MOVE_TO_SPAWN:
+            self.target = self.spawn_coords
+        elif action == COLLECT_FRUIT:  # Collect fruits from the nearest fruit tree.
+            fruits_eaten, food_collected = forest.collect_fruits(fruit_tree, MAX_FOOD - self.food)
+            self.food += fruits_eaten
+            self.total_food += food_collected
+        elif action == COLLECT_LOG:  # Collect a log from the nearest tree.
+            forest.take_log(log_tree)
+            self.logs += 1
+        elif action == DROP_LOG:  # Drop a log in the house.
+            self.logs -= 1
+            self.house_logs += 1
+
+        self._score += self.score_action(action, trees, fruits_eaten, food_collected)
+
+    def score_action(self, action, trees, fruits_eaten=0, food_collected=0.0):
+        """Return the score of an action that the agent did, after the action. trees is the array of
+        Forest.observe. fruits_eaten and food_collected are the fruits and their food."""
+        if action < NEAREST_TREES_OBSERVED:
+            _, tree_distance, fruits, _ = trees[action]
+            score = -self._log_weight_score(tree_distance)
+            if fruits > 0 and self.food < MAX_FOOD:
+                score += HUNGER_SCORE
+            return score
+        if action == MOVE_TO_SPAWN:
+            return self._log_weight_score(distance(self.position, self.spawn_coords))
+        if action == COLLECT_FRUIT:
+            hunger = (MAX_FOOD - (self.food - fruits_eaten)) / MAX_FOOD  # Before the meal.
+            return FOOD_SCORE * food_collected * hunger
+        if action == COLLECT_LOG:
+            return LOG_SCORE
+        if action == DROP_LOG:
+            return DROP_LOG_SCORE
+        return 0.0
+
+    def _log_weight_score(self, length):
+        """Score of a walk of length metres with the logs that the agent carries. It grows with the
+        logs and the length, and it is 2 times larger when the agent cannot carry more logs."""
+        full = 2.0 if self.logs >= MAX_LOGS else 1.0
+        return LOG_WEIGHT_SCORE * (self.logs / MAX_LOGS) * (length / MAX_DISTANCE) * full
+
+    def _near_tree(self, indices, distances, usable):
+        """Return the nearest tree in reach for which usable(index) is true, or None."""
+        for index, tree_distance in zip(indices, distances):
+            if tree_distance > self.tree_detection_radius:
+                return None
+            if usable(index):
+                return index
+        return None
+
+    def _walk(self, forest):
+        """Walk walking_speed metres toward the target. Stop at the target, or when the target tree falls."""
+        if self.target is None:
+            return
+        if self._target_tree is not None and not forest.standing[self._target_tree]:
+            self.target = None
+            return
+        x, y = self.position
+        dx, dy = self.target[0] - x, self.target[1] - y
+        length = float(np.hypot(dx, dy))
+        if length <= self.walking_speed:
+            self.position = self.target
+            self.target = None
+        else:
+            step = self.walking_speed / length
+            self.position = (x + dx * step, y + dy * step)
