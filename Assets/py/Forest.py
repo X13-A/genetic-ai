@@ -132,7 +132,7 @@ class Forest:
         # A season can go across the end of the year, for example from 0.9 to 0.1.
         in_season = np.where(start <= end, (start <= fraction) & (fraction < end),
                              (fraction >= start) | (fraction < end))
-        season_cycles = ((end - start) % 1.0) * cycles_per_year
+        season_cycles = np.where(start <= end, end - start, end - start + 1.0) * cycles_per_year
 
         species = self.trees["species"]
         growing = in_season[species] & self.standing

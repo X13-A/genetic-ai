@@ -96,11 +96,18 @@ simulation.
 
 ### Resume
 
-`--resume generation_009` makes a new run folder, loads the agents and the forest of that generation,
-and simulates the next generations from `generation_010`. It uses the `Simulation` parameters and the
-constants of the `parameters.json` of the earlier run, not the values of the code. `--set` and
-`--config` can change them. In that case, the run shows a warning with the constants that are not the
-same as in the earlier run.
+`--resume generation_009` loads the agents and the forest of that generation, and simulates the next
+generations from `generation_010`. It uses the `Simulation` parameters and the constants of the
+`parameters.json` of the earlier run, not the values of the code. `--set` and `--config` can change
+them. In that case, the run shows a warning with the constants that are not the same as in the earlier
+run.
+
+The new generations go in the folder of the earlier run if:
+
+- all the parameters and constants are the same as in its `parameters.json`;
+- `generation_009` is the last generation of that run.
+
+If not, they go in a new run folder. Do not resume the same run in two terminals at the same time.
 
 Do not change a parameter that changes the shape of the saved data (`Brain.NEAREST_TREES_OBSERVED`,
 `Brain.HIDDEN_SIZE`, `Brain.TREE_TYPES`, `House.HOUSE_SIZE`) in a resume: the saved agents do not

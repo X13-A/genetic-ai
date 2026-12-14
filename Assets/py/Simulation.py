@@ -59,6 +59,11 @@ def module_parameters():
     return parameters
 
 
+def json_value(value):
+    """Return the value as in a JSON file: a tuple becomes a list and a path becomes a text."""
+    return json.loads(json.dumps(value, default=str))
+
+
 class Simulation:
     """Population of agents that live on the island, one generation after the other.
 
@@ -72,7 +77,8 @@ class Simulation:
     With generation_folder, a generation folder of an earlier run, the run continues the evolution of
     that generation: its agents reproduce with their saved fitness, in its forest. The first new
     generation has the next number. The random generator continues from its saved state and seed is
-    not used, thus the run gives the same results as a run without a stop.
+    not used, thus the run gives the same results as a run without a stop. With continue_run, the new
+    generations go in the folder of the earlier run, and not in a new folder.
 
     One iteration is one second, and one generation is one year: each generation starts at the start
     of the year. The forest stays the same for all the generations: the trees that fall stay down.
@@ -98,11 +104,11 @@ class Simulation:
                  wood_cycle_duration=WOOD_CYCLE_DURATION,
                  record_interval=RECORD_INTERVAL, action_duration=ACTION_DURATION,
                  best_fraction=BEST_FRACTION, wind_direction=WIND_DIRECTION, mode=MODE, seed=None,
-                 generation_folder=None, read_only=False):
+                 generation_folder=None, continue_run=False, read_only=False):
         if mode not in ("individual", "global"):
             raise ValueError(f'mode must be "individual" or "global", not {mode!r}.')
-        if read_only and generation_folder is None:
-            raise ValueError("A read only simulation needs a generation_folder.")
+        if (continue_run or read_only) and generation_folder is None:
+            raise ValueError("continue_run and read_only need a generation_folder.")
         self.parameters = {
             "maps_folder": str(maps_folder), "data_folder": str(data_folder),
             "output_folder": str(output_folder), "nb_agents": nb_agents, "number_of_days": number_of_days,
@@ -137,7 +143,7 @@ class Simulation:
         self.terrain = Terrain(maps_folder / "height.png")
 
         self.read_only = read_only
-        if read_only:
+        if continue_run or read_only:
             self.output_folder = Path(generation_folder).parent
         else:
             self.output_folder = self._new_run_folder(Path(output_folder))
@@ -177,22 +183,31 @@ class Simulation:
 
         The constants of the other modules cannot change here: a warning gives the constants that are
         not the same as in the run.
+
+        If the parameters and the constants are the same as in the run, and generation_folder is the
+        last generation of the run, the new generations go in the same run folder. If not, they go in a
+        new run folder.
         """
-        parameters = cls._run_parameters(generation_folder)
+        parameters, constants_changed = cls._run_parameters(generation_folder)
+        changed = constants_changed or any(json_value(value) != json_value(parameters.get(name))
+                                           for name, value in changes.items())
+        generation_folder = Path(generation_folder)
+        last = max(folder.name for folder in generation_folder.parent.glob("generation_*"))
         parameters.update(changes)
-        return cls(**parameters, generation_folder=generation_folder)
+        return cls(**parameters, generation_folder=generation_folder,
+                   continue_run=not changed and generation_folder.name == last)
 
     @classmethod
     def load(cls, generation_folder):
         """Return the simulation of a saved generation, to read its data or plot its stats. It does not
         make a run folder and it cannot run: to continue the run, use resume."""
-        return cls(**cls._run_parameters(generation_folder), generation_folder=generation_folder,
+        return cls(**cls._run_parameters(generation_folder)[0], generation_folder=generation_folder,
                    read_only=True)
 
     @staticmethod
     def _run_parameters(generation_folder):
-        """Return the parameters of the simulation of the run of generation_folder. A warning gives the
-        constants of the modules that are not the same as in the run."""
+        """Return the parameters of the simulation of the run of generation_folder, and True if a
+        constant of the modules is not the same as in the run. A warning gives these constants."""
         with open(Path(generation_folder).parent / "parameters.json") as file:
             saved = json.load(file)
         if "Simulation" not in saved:  # A run without the constants of the modules.
@@ -202,7 +217,7 @@ class Simulation:
                    for name, value in saved[module].items() if current.get(name) != value]
         if changed:
             warnings.warn("Constants not the same as in the run:\n" + "\n".join(changed))
-        return saved["Simulation"]
+        return saved["Simulation"], bool(changed)
 
     def load_generation(self, folder):
         """Load the agents, their fitness and the forest of a generation folder. The next call to run

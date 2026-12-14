@@ -6,7 +6,7 @@ each parameter of `parameters.json`.
 
 ## Folders
 
-Each call of `Simulation(...)` or `Simulation.resume(...)` makes a new run folder in `output_folder`:
+Each call of `Simulation(...)` makes a new run folder in `output_folder`:
 
 ```
 <output_folder>/
@@ -26,8 +26,10 @@ Each call of `Simulation(...)` or `Simulation.resume(...)` makes a new run folde
 ```
 
 - The number of a generation folder has 3 digits.
-- A run that continues an earlier run (`Simulation.resume`) writes in a new run folder. Its first
-  generation number is the number after the last generation of the earlier run.
+- A run that continues an earlier run (`Simulation.resume`) writes in the same run folder when it
+  has the same parameters and continues from the last generation. In the other cases, it writes in a
+  new run folder, which has only the new generations. The first new generation number is the number
+  after the resumed generation.
 - One generation is one year. One iteration is one second.
 
 ## Indices and units
@@ -482,7 +484,7 @@ The forest at the end of the generation.
 
 `Simulation.load` loads a generation folder with all its files, and gives the same arrays as
 attributes. It does not make a new run folder and it writes no file. A loaded simulation cannot run:
-to continue a run, use `Simulation.resume`, which makes a new run folder.
+to continue a run, use `Simulation.resume`.
 
 ```python
 from Simulation import Simulation
@@ -510,6 +512,19 @@ SimulationStatsPlotter(simulation).plot_trajectories()
 | `agents` | `agents.pkl` |
 | `fitness` | `stats.csv`, `fitness` |
 | `forest` | `forest.pkl` |
+
+To compare the stats of some generations on the same plots, give a dict `{name: generation folder}`
+to `SimulationStatsPlotter`. It keeps only the stats of each generation. In a notebook, checkboxes on
+the side of each plot select the generations to show:
+
+```python
+plotter = SimulationStatsPlotter({
+    "action 30, gen 9": "data/output/run_20261214_195820/generation_009",
+    "action 3600, gen 9": "data/output/run_20261214_195928/generation_009",
+})
+plotter.plot_all_stats()
+plotter.plot_fruits_eaten(names=["action 30, gen 9"])  # Only this generation is checked at the start.
+```
 
 `load` and `resume` show a warning when a constant of `parameters.json` is not the same as in the code.
 

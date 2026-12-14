@@ -91,6 +91,8 @@ def main():
     parser.add_argument("--verbose", action="store_true", help="Show the progress in each generation.")
     parser.add_argument("--comment", help="Text to save in the comment.json of the run folder.")
     args = parser.parse_args()
+    if args.comment is not None and not args.list:
+        print(f"Comment: {args.comment}")
 
     trees = {name: ast.parse(path.read_text(encoding="utf-8")) for name, path in CONSTANT_MODULES.items()}
     assignments = {name: constant_assignments(tree) for name, tree in trees.items()}
@@ -139,7 +141,7 @@ def main():
     if set(PARAMETER_MODULES) != set(CONSTANT_MODULES):
         raise SystemExit("CONSTANT_MODULES of run.py is not the same as PARAMETER_MODULES of Simulation.")
     signature = {name: parameter.default for name, parameter in inspect.signature(Simulation).parameters.items()
-                 if name not in ("generation_folder", "read_only")}
+                 if name not in ("generation_folder", "continue_run", "read_only")}
     unknown = [name for name in simulation_parameters if name not in signature]
     if unknown:
         raise SystemExit(f"Simulation has no parameter {', '.join(unknown)}. Parameters: {', '.join(signature)}.")
