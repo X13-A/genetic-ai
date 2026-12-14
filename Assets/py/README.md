@@ -25,6 +25,7 @@ values that it used in the `parameters.json` of the run.
 | `--resume FOLDER` | Continue the run of a generation folder, with the parameters of that run. |
 | `--list` | Show all the parameters with their values, after the replacements, and stop. |
 | `--verbose` | Show the progress in each generation. |
+| `--comment TEXT` | Save the text in `comment.json`, in the run folder. |
 | `--help` | Show the options. |
 
 Examples:
@@ -37,6 +38,7 @@ py run.py --generations 10 --set Forest.TREE_REPRODUCTION_AGE=[5,5,5,5,5,5]
 py run.py --generations 5 --config data/output/run_20261214_002459/parameters.json
 py run.py --generations 5 --resume data/output/run_20261214_002459/generation_009
 py run.py --list --set House.HOUSE_SIZE=32
+py run.py --generations 10 --comment "Test of a larger food reserve" --set Agent.MAX_FOOD=8
 ```
 
 In PowerShell, put a value with spaces, brackets or quotes between single quotes:

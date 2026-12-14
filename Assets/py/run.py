@@ -12,6 +12,7 @@ Examples:
     py run.py --generations 5 --config data/output/run_20261214_002459/parameters.json
     py run.py --generations 5 --resume data/output/run_20261214_002459/generation_009
     py run.py --list --set Agent.MAX_FOOD=6
+    py run.py --generations 10 --comment "Test of a larger food reserve" --set Agent.MAX_FOOD=8
 """
 import argparse
 import ast
@@ -88,6 +89,7 @@ def main():
                         help="Continue an earlier run from this generation folder, with its parameters.")
     parser.add_argument("--list", action="store_true", help="Show all the parameters with their values, and stop.")
     parser.add_argument("--verbose", action="store_true", help="Show the progress in each generation.")
+    parser.add_argument("--comment", help="Text to save in the comment.json of the run folder.")
     args = parser.parse_args()
 
     trees = {name: ast.parse(path.read_text(encoding="utf-8")) for name, path in CONSTANT_MODULES.items()}
@@ -137,7 +139,7 @@ def main():
     if set(PARAMETER_MODULES) != set(CONSTANT_MODULES):
         raise SystemExit("CONSTANT_MODULES of run.py is not the same as PARAMETER_MODULES of Simulation.")
     signature = {name: parameter.default for name, parameter in inspect.signature(Simulation).parameters.items()
-                 if name != "generation_folder"}
+                 if name not in ("generation_folder", "read_only")}
     unknown = [name for name in simulation_parameters if name not in signature]
     if unknown:
         raise SystemExit(f"Simulation has no parameter {', '.join(unknown)}. Parameters: {', '.join(signature)}.")
@@ -151,6 +153,9 @@ def main():
     else:
         simulation = Simulation(**{**DEFAULT_FOLDERS, **simulation_parameters})
     print(f"Run folder: {simulation.output_folder}")
+    if args.comment is not None:
+        with open(simulation.output_folder / "comment.json", "w", encoding="utf-8") as file:
+            json.dump({"comment": args.comment}, file, indent=4, ensure_ascii=False)
     simulation.run(args.generations, verbose=args.verbose)
 
 

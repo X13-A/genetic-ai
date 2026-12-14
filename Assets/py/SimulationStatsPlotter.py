@@ -1,4 +1,4 @@
-# Stats and plots of a simulation: agents, trajectories, events and houses.
+# Stats and plots of a generation of a simulation: agents, trajectories, events, houses and forest.
 import sys
 from pathlib import Path
 
@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).parent / "Agent"))  # The agent modules im
 import Brain  # noqa: E402
 from Agent import WORLD_SIZE_M  # noqa: E402
 from House import MASS_PER_WOOD  # noqa: E402
-from Simulation import MAP_FILES  # noqa: E402
+from Simulation import MAP_FILES, Simulation  # noqa: E402
 
 # Marker and color of each event in the animation.
 EVENT_STYLES = {Brain.COLLECT_FRUIT: ("o", "orange", "collect fruit"),
@@ -21,11 +21,12 @@ EVENT_STYLES = {Brain.COLLECT_FRUIT: ("o", "orange", "collect fruit"),
 
 
 class SimulationStatsPlotter:
-    """Stats and plots of the last generation of a simulation.
+    """Stats and plots of the last generation of a simulation. The stats are always the stats of one
+    generation.
 
     The plotter reads the maps, the forest, the agents and the history of the simulation when it
     calls a method, thus it shows the current generation. For a saved generation, use
-    Simulation.resume(generation_folder).
+    Simulation.load(generation_folder).
     """
 
     def __init__(self, simulation):
@@ -173,3 +174,202 @@ class SimulationStatsPlotter:
         center = 0.5 * (low + high)
         ax.set(xlim=(center[0] - half, center[0] + half), ylim=(center[1] - half, center[1] + half),
                xlabel="x (m)", ylabel="y (m)", aspect="equal")
+
+    # Stats of one generation. Each stat has a method that computes it and a method that plots it.
+
+    def standing_trees(self):
+        """Return the iterations of the forest records, and {species name: number of standing trees at
+        each record}.
+
+        A record is before the actions of the agents at its iteration: a tree cut at that iteration is
+        still standing in it.
+        """
+        sim = self.simulation
+        self._check_forest_history()
+        forest, iterations = sim.forest, sim.forest_iterations
+        cut_at = np.full(len(forest.trees), np.inf)
+        cuts = self._events(Brain.COLLECT_WOOD)
+        cut_at[cuts["tree"]] = cuts["iteration"]
+        alive = forest.standing | np.isfinite(cut_at)  # Standing at the start of the generation or at birth.
+        species, names = forest.trees["species"], self._species_names()
+        counts = {name: np.zeros(len(iterations), dtype=int) for name in names.values()}
+        for record, iteration in enumerate(iterations):
+            standing = alive & (sim.tree_births <= iteration) & ~(cut_at < iteration)
+            per_species = np.bincount(species[standing], minlength=species.max() + 1)
+            for species_id, name in names.items():
+                counts[name][record] = per_species[species_id]
+        return iterations, counts
+
+    def plot_standing_trees(self):
+        iterations, counts = self.standing_trees()
+        fig, ax = plt.subplots(figsize=(10, 5))
+        for name, values in counts.items():
+            ax.plot(self._days(iterations), values, label=name)
+        ax.set(xlabel="day", ylabel="standing trees", title=self._title("Standing trees by species"))
+        ax.legend()
+        plt.show()
+
+    def max_wind_speeds(self):
+        """Return the highest wind speed in m/s that the house of each agent resists, and the failure mode
+        of each house (see Simulation.failure_mode)."""
+        agents = self.simulation.agents
+        speeds = np.array([min(agent.max_wind_speeds.values()) for agent in agents])
+        return speeds, [Simulation.failure_mode(agent) for agent in agents]
+
+    def plot_max_wind_speeds(self, bins=30):
+        """Histogram of the highest wind speeds, stacked by failure mode. The houses that resist all the
+        winds (inf) are not in the histogram."""
+        speeds, modes = self.max_wind_speeds()
+        finite = np.isfinite(speeds)
+        names = sorted(set(np.array(modes)[finite]))
+        values = [speeds[finite & (np.array(modes) == name)] for name in names]
+        fig, ax = plt.subplots(figsize=(10, 5))
+        ax.hist(values, bins=bins, stacked=True, label=names)
+        title = "Highest wind speed of the houses"
+        if not finite.all():
+            title += f" ({(~finite).sum()} houses resist all the winds)"
+        ax.set(xlabel="wind speed (m/s)", ylabel="agents", title=self._title(title))
+        ax.legend(title="failure mode")
+        plt.show()
+
+    def food_reserve(self):
+        """Return the iterations of the agent records, and the mean, the lowest and the highest food of
+        the agents at each record."""
+        foods = self.simulation.foods
+        return self.simulation.record_iterations, foods.mean(axis=1), foods.min(axis=1), foods.max(axis=1)
+
+    def plot_food_reserve(self):
+        iterations, mean, low, high = self.food_reserve()
+        days = self._days(iterations)
+        fig, ax = plt.subplots(figsize=(10, 5))
+        ax.fill_between(days, low, high, alpha=0.3, label="lowest to highest")
+        ax.plot(days, mean, label="mean")
+        ax.set(xlabel="day", ylabel="food", ylim=(0, None), title=self._title("Food reserve of the agents"))
+        ax.legend()
+        plt.show()
+
+    def house_completion(self):
+        """Return house_wood / house_wood_needed for each agent: 1 is a house with its full mass."""
+        agents = self.simulation.agents
+        return np.array([agent.house_wood / agent.genome.house.wood_needed() for agent in agents])
+
+    def plot_house_completion(self, bins=30):
+        self._histogram(self.house_completion(), bins, "house wood / wood needed",
+                        "Wood in the house, divided by the wood that the house needs")
+
+    def fruits(self):
+        """Return the iterations of the forest records and the whole fruits on the trees at each record,
+        then the iterations of the fruit collects and the fruits eaten since the start of the generation
+        at each collect."""
+        sim = self.simulation
+        self._check_forest_history()
+        on_trees = np.nansum(np.floor(sim.tree_fruits), axis=1)
+        collects = self._events(Brain.COLLECT_FRUIT)
+        return sim.forest_iterations, on_trees, collects["iteration"], np.cumsum(self._fruit_counts(collects))
+
+    def plot_fruits(self):
+        iterations, on_trees, eaten_iterations, eaten = self.fruits()
+        fig, ax = plt.subplots(figsize=(10, 5))
+        ax.plot(self._days(iterations), on_trees, color="tab:green", label="fruits on the trees")
+        ax.set(xlabel="day", ylabel="whole fruits on the trees", title=self._title("Fruits"))
+        ax.tick_params(axis="y", labelcolor="tab:green")
+        right = ax.twinx()
+        right.step(self._days(np.concatenate([[0], eaten_iterations, [self.simulation.iterations]])),
+                   np.concatenate([[0], eaten, eaten[-1:] if len(eaten) else [0]]), where="post",
+                   color="tab:orange", label="fruits eaten since the start")
+        right.set_ylabel("fruits eaten since the start")
+        right.tick_params(axis="y", labelcolor="tab:orange")
+        fig.legend(loc="upper left", bbox_to_anchor=(0.1, 0.88))
+        plt.show()
+
+    def cut_tree_ages(self):
+        """Return the age in years of each tree cut in this generation, when it was cut. The age of a tree
+        does not change after its cut, thus it is its age in the forest at the end."""
+        return self.simulation.forest.trees["age"][self._events(Brain.COLLECT_WOOD)["tree"]]
+
+    def plot_cut_tree_ages(self, bins=30):
+        self._histogram(self.cut_tree_ages(), bins, "age (years)", "Age of the trees when they are cut")
+
+    def cut_tree_woods(self):
+        """Return the wood of each tree cut in this generation, just before its cut: the wood of the last
+        forest record before the cut. The agent gets wood * wood_quality.
+
+        The value is exact when the wood cycle is a multiple of the fruit cycle, as with the default
+        parameters: the wood changes only at the wood cycles.
+        """
+        sim = self.simulation
+        self._check_forest_history()
+        cuts = self._events(Brain.COLLECT_WOOD)
+        records = np.searchsorted(sim.forest_iterations, cuts["iteration"], side="right") - 1
+        return sim.tree_woods[records, cuts["tree"]]
+
+    def plot_cut_tree_woods(self, bins=30):
+        self._histogram(self.cut_tree_woods(), bins, "wood of the tree",
+                        "Wood of the trees when they are cut")
+
+    def walked_distances(self):
+        """Return the distance in metres that each agent walked: the length of its recorded trajectory.
+        A change of direction between two records makes the value a little smaller than the real one."""
+        steps = np.diff(self.simulation.trajectory.astype(float), axis=0)
+        return np.hypot(steps[..., 0], steps[..., 1]).sum(axis=0)
+
+    def plot_walked_distances(self, bins=30):
+        self._histogram(self.walked_distances() / 1000.0, bins, "distance (km)",
+                        "Distance walked by the agents")
+
+    def fruits_eaten(self):
+        """Return the number of fruits that each agent collected."""
+        collects = self._events(Brain.COLLECT_FRUIT)
+        return np.bincount(collects["agent"], weights=self._fruit_counts(collects),
+                           minlength=len(self.simulation.agents))
+
+    def plot_fruits_eaten(self, bins=30):
+        self._histogram(self.fruits_eaten(), bins, "fruits", "Fruits eaten by the agents")
+
+    def trees_cut(self):
+        """Return the number of trees that each agent cut."""
+        return np.bincount(self._events(Brain.COLLECT_WOOD)["agent"], minlength=len(self.simulation.agents))
+
+    def plot_trees_cut(self):
+        counts = self.trees_cut()
+        self._histogram(counts, np.arange(counts.max() + 2) - 0.5, "trees", "Trees cut by the agents")
+
+    def plot_all_stats(self):
+        """All the plots of the stats of the generation."""
+        for plot in (self.plot_standing_trees, self.plot_max_wind_speeds, self.plot_food_reserve,
+                     self.plot_house_completion, self.plot_fruits, self.plot_cut_tree_ages,
+                     self.plot_cut_tree_woods, self.plot_walked_distances, self.plot_fruits_eaten,
+                     self.plot_trees_cut):
+            plot()
+
+    def _events(self, action):
+        events = self.simulation.events
+        return events[events["action"] == action]
+
+    def _fruit_counts(self, collects):
+        """Number of fruits of each fruit collect. The amount of a collect is the food of its fruits, and
+        the last fruit can give less food than food_per_fruit."""
+        food_per_fruit = self.simulation.forest.trees["food_per_fruit"][collects["tree"]]
+        return np.maximum(np.ceil(collects["amount"] / food_per_fruit - 1e-4), 1.0)  # Tolerance for float32.
+
+    def _species_names(self):
+        trees = self.simulation.forest.trees
+        species, first = np.unique(trees["species"], return_index=True)
+        return {int(s): str(trees["species_name"][i]) for s, i in zip(species, first)}
+
+    def _check_forest_history(self):
+        if self.simulation.tree_births is None:
+            raise ValueError("No forest history with births: simulate a generation, or load a generation of "
+                             "this version.")
+
+    def _days(self, iterations):
+        return np.asarray(iterations) / self.simulation.day_duration
+
+    def _title(self, text):
+        return f"{text}, generation {self.simulation.generation}"
+
+    def _histogram(self, values, bins, xlabel, title):
+        fig, ax = plt.subplots(figsize=(10, 5))
+        ax.hist(values, bins=bins)
+        ax.set(xlabel=xlabel, ylabel="count", title=self._title(title))
+        plt.show()

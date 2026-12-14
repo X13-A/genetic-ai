@@ -13,6 +13,7 @@ Each call of `Simulation(...)` or `Simulation.resume(...)` makes a new run folde
     run_YYYYMMDD_HHMMSS/          Date and time of the start of the run. Runs that start in the
                                   same second get _2, _3, ... at the end of the name.
         parameters.json           Parameters of the run.
+        comment.json              Comment of the run (only if the run has a comment).
         generations.csv           One line for each generation of the run.
         generation_000/           One folder for each generation.
             stats.csv             One line for each agent.
@@ -97,6 +98,17 @@ The actions are the items of `Brain.ACTIONS`, also in `parameters.json` (`Brain.
 
 If `NEAREST_TREES_OBSERVED` changes, all the indices after the moves to the trees change. Use the
 names in `parameters.json` to find them.
+
+## comment.json
+
+The comment that the user gave to the run (`run.py --comment`). The file is only in the runs that have
+a comment.
+
+```json
+{
+    "comment": "Test of a larger food reserve"
+}
+```
 
 ## parameters.json
 
@@ -468,14 +480,15 @@ The forest at the end of the generation.
 
 ## Load a saved generation in Python
 
-`Simulation.resume` loads a generation folder with all its files, and gives the same arrays as
-attributes. It makes a new run folder, but it does not simulate before a call to `run`.
+`Simulation.load` loads a generation folder with all its files, and gives the same arrays as
+attributes. It does not make a new run folder and it writes no file. A loaded simulation cannot run:
+to continue a run, use `Simulation.resume`, which makes a new run folder.
 
 ```python
 from Simulation import Simulation
 from SimulationStatsPlotter import SimulationStatsPlotter
 
-simulation = Simulation.resume("data/output/run_20261214_002459/generation_001")
+simulation = Simulation.load("data/output/run_20261214_002459/generation_001")
 simulation.trajectory, simulation.foods, simulation.woods, simulation.speeds, simulation.slopes
 simulation.record_iterations, simulation.events
 simulation.tree_births, simulation.tree_ages, simulation.tree_woods, simulation.tree_fruits
@@ -498,7 +511,7 @@ SimulationStatsPlotter(simulation).plot_trajectories()
 | `fitness` | `stats.csv`, `fitness` |
 | `forest` | `forest.pkl` |
 
-`resume` shows a warning when a constant of `parameters.json` is not the same as in the code.
+`load` and `resume` show a warning when a constant of `parameters.json` is not the same as in the code.
 
 ## Size of the files
 

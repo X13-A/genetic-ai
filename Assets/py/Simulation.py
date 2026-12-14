@@ -98,9 +98,11 @@ class Simulation:
                  wood_cycle_duration=WOOD_CYCLE_DURATION,
                  record_interval=RECORD_INTERVAL, action_duration=ACTION_DURATION,
                  best_fraction=BEST_FRACTION, wind_direction=WIND_DIRECTION, mode=MODE, seed=None,
-                 generation_folder=None):
+                 generation_folder=None, read_only=False):
         if mode not in ("individual", "global"):
             raise ValueError(f'mode must be "individual" or "global", not {mode!r}.')
+        if read_only and generation_folder is None:
+            raise ValueError("A read only simulation needs a generation_folder.")
         self.parameters = {
             "maps_folder": str(maps_folder), "data_folder": str(data_folder),
             "output_folder": str(output_folder), "nb_agents": nb_agents, "number_of_days": number_of_days,
@@ -134,9 +136,13 @@ class Simulation:
         self.forest = Forest(self.tree_path, self.species_path)
         self.terrain = Terrain(maps_folder / "height.png")
 
-        self.output_folder = self._new_run_folder(Path(output_folder))
-        with open(self.output_folder / "parameters.json", "w") as file:
-            json.dump({"Simulation": self.parameters, **module_parameters()}, file, indent=4)
+        self.read_only = read_only
+        if read_only:
+            self.output_folder = Path(generation_folder).parent
+        else:
+            self.output_folder = self._new_run_folder(Path(output_folder))
+            with open(self.output_folder / "parameters.json", "w") as file:
+                json.dump({"Simulation": self.parameters, **module_parameters()}, file, indent=4)
         self.record_iterations = self.trajectory = self.foods = self.woods = None
         self.speeds = self.slopes = self.events = None
         self.forest_iterations = self.tree_births = self.tree_ages = self.tree_woods = self.tree_fruits = None
@@ -172,8 +178,22 @@ class Simulation:
         The constants of the other modules cannot change here: a warning gives the constants that are
         not the same as in the run.
         """
-        generation_folder = Path(generation_folder)
-        with open(generation_folder.parent / "parameters.json") as file:
+        parameters = cls._run_parameters(generation_folder)
+        parameters.update(changes)
+        return cls(**parameters, generation_folder=generation_folder)
+
+    @classmethod
+    def load(cls, generation_folder):
+        """Return the simulation of a saved generation, to read its data or plot its stats. It does not
+        make a run folder and it cannot run: to continue the run, use resume."""
+        return cls(**cls._run_parameters(generation_folder), generation_folder=generation_folder,
+                   read_only=True)
+
+    @staticmethod
+    def _run_parameters(generation_folder):
+        """Return the parameters of the simulation of the run of generation_folder. A warning gives the
+        constants of the modules that are not the same as in the run."""
+        with open(Path(generation_folder).parent / "parameters.json") as file:
             saved = json.load(file)
         if "Simulation" not in saved:  # A run without the constants of the modules.
             saved = {"Simulation": saved}
@@ -182,9 +202,7 @@ class Simulation:
                    for name, value in saved[module].items() if current.get(name) != value]
         if changed:
             warnings.warn("Constants not the same as in the run:\n" + "\n".join(changed))
-        parameters = saved["Simulation"]
-        parameters.update(changes)
-        return cls(**parameters, generation_folder=generation_folder)
+        return saved["Simulation"]
 
     def load_generation(self, folder):
         """Load the agents, their fitness and the forest of a generation folder. The next call to run
@@ -216,6 +234,9 @@ class Simulation:
         Each generation after the first comes from the reproduction of the last one. At the end, the
         agents, the forest, the trajectory and the fitness are the ones of the last generation.
         """
+        if self.read_only:
+            raise RuntimeError("This simulation comes from Simulation.load and cannot run. Use "
+                               "Simulation.resume to continue the run.")
         for _ in range(generations):
             start = time.time()
             if self.fitness is not None:

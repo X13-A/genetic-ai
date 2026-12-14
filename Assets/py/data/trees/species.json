@@ -8,8 +8,8 @@
   "fruit_max": 60,
   "food_per_fruit": 1,
   "fruit_season_year_fraction": [
-   0.33,
-   0.55
+   0.0,
+   1.0
   ],
   "count": 1440
  },
@@ -22,8 +22,8 @@
   "fruit_max": 50,
   "food_per_fruit": 1,
   "fruit_season_year_fraction": [
-   0.5,
-   0.72
+   0.0,
+   1.0
   ],
   "count": 1249
  },
@@ -36,8 +36,8 @@
   "fruit_max": 0,
   "food_per_fruit": 1,
   "fruit_season_year_fraction": [
-   0.25,
-   0.5
+   0.0,
+   1.0
   ],
   "count": 3455
  },
@@ -50,8 +50,8 @@
   "fruit_max": 0,
   "food_per_fruit": 1,
   "fruit_season_year_fraction": [
-   0.25,
-   0.5
+   0.0,
+   1.0
   ],
   "count": 5428
  },
@@ -64,8 +64,8 @@
   "fruit_max": 0,
   "food_per_fruit": 1,
   "fruit_season_year_fraction": [
-   0.25,
-   0.5
+   0.0,
+   1.0
   ],
   "count": 6861
  },
@@ -78,8 +78,8 @@
   "fruit_max": 25,
   "food_per_fruit": 0.15,
   "fruit_season_year_fraction": [
-   0.3,
-   0.65
+   0.0,
+   1.0
   ],
   "count": 6267
  }
