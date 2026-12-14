@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent / "Agent"))  # The agent modules im
 
 import Agent as agent_module  # noqa: E402
 import Brain  # noqa: E402
+import Forest as forest_module  # noqa: E402
 import House as house_module  # noqa: E402
 import SpawnPreferences as spawn_module  # noqa: E402
 import Terrain as terrain_module  # noqa: E402
@@ -39,7 +40,7 @@ EVENT_TYPE = np.dtype([("iteration", np.int32), ("agent", np.int32), ("action", 
                        ("x", np.float32), ("y", np.float32), ("tree", np.int32), ("tree_id", np.int32),
                        ("species", np.int8), ("amount", np.float32)])
 # Modules whose constants go in parameters.json, next to the parameters of the simulation.
-PARAMETER_MODULES = {"Agent": agent_module, "Brain": Brain, "House": house_module,
+PARAMETER_MODULES = {"Agent": agent_module, "Brain": Brain, "Forest": forest_module, "House": house_module,
                      "SpawnPreferences": spawn_module, "Terrain": terrain_module}
 STAT_FIELDS = (("agent", "fitness", "total_food", "house_wood", "house_wood_needed", "wood", "house_volume",
                 "total_score", "spawn_x", "spawn_y", "wind_mean", "max_wind_speed", "failure_mode")
@@ -133,13 +134,12 @@ class Simulation:
         self.forest = Forest(self.tree_path, self.species_path)
         self.terrain = Terrain(maps_folder / "height.png")
 
-        self.output_folder = Path(output_folder) / datetime.now().strftime("run_%Y%m%d_%H%M%S")
-        self.output_folder.mkdir(parents=True)
+        self.output_folder = self._new_run_folder(Path(output_folder))
         with open(self.output_folder / "parameters.json", "w") as file:
             json.dump({"Simulation": self.parameters, **module_parameters()}, file, indent=4)
         self.record_iterations = self.trajectory = self.foods = self.woods = None
         self.speeds = self.slopes = self.events = None
-        self.forest_iterations = self.tree_ages = self.tree_woods = self.tree_fruits = None
+        self.forest_iterations = self.tree_births = self.tree_ages = self.tree_woods = self.tree_fruits = None
         if generation_folder is None:
             self.generation = 0
             self.agents = [Agent(self.rng) for _ in range(nb_agents)]
@@ -148,6 +148,21 @@ class Simulation:
             self.fitness = None
         else:
             self.load_generation(generation_folder)
+
+    @staticmethod
+    def _new_run_folder(output_folder):
+        """Make and return a new folder run_YYYYMMDD_HHMMSS in output_folder. If a run that started in
+        the same second has this folder, the name gets _2, _3, and so on."""
+        output_folder.mkdir(parents=True, exist_ok=True)
+        name = datetime.now().strftime("run_%Y%m%d_%H%M%S")
+        number = 1
+        while True:
+            folder = output_folder / (name if number == 1 else f"{name}_{number}")
+            try:
+                folder.mkdir()
+                return folder
+            except FileExistsError:
+                number += 1
 
     @classmethod
     def resume(cls, generation_folder, **changes):
@@ -192,6 +207,8 @@ class Simulation:
             with np.load(folder / "forest_history.npz") as data:
                 self.forest_iterations, self.tree_ages, self.tree_woods, self.tree_fruits = (
                     data[name] for name in ("iterations", "age", "wood", "fruits"))
+                if "born" in data:
+                    self.tree_births = data["born"]
 
     def run(self, generations, verbose=False):
         """Simulate, evaluate and save the given number of generations.
@@ -220,7 +237,9 @@ class Simulation:
         record. The collects and drops of the agents go in self.events, see EVENT_TYPE.
 
         Every fruit cycle, after the growth of the trees, and at the end, the state of the trees goes in
-        self.tree_ages (years), self.tree_woods and self.tree_fruits, (records, trees).
+        self.tree_ages (years), self.tree_woods and self.tree_fruits, (records, trees), with the trees of
+        the end of the generation. A tree has NaN in the records before its birth. self.tree_births gives
+        the iteration of the birth of each tree, -1 for the trees of the start of the generation.
         self.forest_iterations gives the iteration of each record. The ids in trees.csv, the positions
         and the species of the trees are self.forest.trees["id"], self.forest.positions and
         self.forest.trees["species"]. The column of a tree in these records is its index in the events.
@@ -232,8 +251,8 @@ class Simulation:
             np.zeros((records, len(self.agents)), dtype=np.float32) for _ in range(4))
         records = -(-self.iterations // self.fruit_cycle_duration) + 1
         self.forest_iterations = np.minimum(np.arange(records) * self.fruit_cycle_duration, self.iterations)
-        self.tree_ages, self.tree_woods, self.tree_fruits = (
-            np.zeros((records, len(self.forest.trees)), dtype=np.float32) for _ in range(3))
+        self.tree_births = np.full(len(self.forest.trees), -1)
+        forest_records = []
         events = []
         population = Population(self.agents, self.forest, self.terrain) if self.mode == "global" else None
         start = time.time()
@@ -248,9 +267,13 @@ class Simulation:
                 self.forest.grow_fruits(iteration // self.fruit_cycle_duration,
                                         self.iterations // self.fruit_cycle_duration)
             if iteration % self.wood_cycle_duration == 0:
-                self.forest.update(self.iterations / self.wood_cycle_duration)
+                born = self.forest.update(self.iterations / self.wood_cycle_duration, self.rng, self.inside)
+                if born:
+                    self.tree_births = np.concatenate([self.tree_births, np.full(born, iteration)])
+                    if population is not None:
+                        population.build_search_tree()
             if iteration % self.fruit_cycle_duration == 0:
-                self._record_forest(iteration // self.fruit_cycle_duration)
+                forest_records.append(self._forest_state())
             if iteration % self.brain_cycle_duration == 0:
                 if population is None:
                     for agent in self.agents:
@@ -263,7 +286,8 @@ class Simulation:
                 print(f"Iteration {iteration}/{self.iterations}: {self.forest.standing.sum()} trees, "
                       f"{sum(a.house_wood for a in self.agents):.1f} wood in houses, {time.time() - start:.0f} s")
             if population is None:
-                decided = [k for k, agent in enumerate(self.agents) if agent.update(self.forest, self.terrain, self.day_duration, self.action_duration)]
+                decided = [k for k, agent in enumerate(self.agents)
+                           if agent.update(self.forest, self.terrain, self.day_duration, self.action_duration)]
             else:
                 decided = population.update(self.day_duration, self.action_duration)
             for k in decided:
@@ -276,7 +300,12 @@ class Simulation:
                     events.append((iteration, k, agent.action, *agent.position, tree, tree_id, species,
                                    agent.action_amount))
         self._record_agents(-1, population)
-        self._record_forest(-1)
+        forest_records.append(self._forest_state())
+        self.tree_ages, self.tree_woods, self.tree_fruits = (
+            np.full((len(forest_records), len(self.forest.trees)), np.nan, dtype=np.float32) for _ in range(3))
+        for record, states in enumerate(forest_records):
+            for history, state in zip((self.tree_ages, self.tree_woods, self.tree_fruits), states):
+                history[record, :len(state)] = state
         self.events = np.array(events, dtype=EVENT_TYPE)
         if population is not None:
             population.finish()
@@ -295,10 +324,11 @@ class Simulation:
             self.slopes[record] = population.slopes
         self.woods[record] = [agent.wood for agent in agents]
 
-    def _record_forest(self, record):
-        self.tree_ages[record] = self.forest.trees["age"]
-        self.tree_woods[record] = self.forest.trees["wood"]
-        self.tree_fruits[record] = self.forest.fruits
+    def _forest_state(self):
+        """Age, wood and fruits of the trees, as float32."""
+        forest = self.forest
+        return tuple(values.astype(np.float32) for values in (forest.trees["age"], forest.trees["wood"],
+                                                              forest.fruits))
 
     def evaluate(self, agent):
         """Fitness of an agent: the part of the food that it could eat, plus the wood in its house for
@@ -364,7 +394,7 @@ class Simulation:
                             trajectory=self.trajectory, food=self.foods, wood=self.woods, speed=self.speeds,
                             slope=self.slopes, events=self.events)
         np.savez_compressed(folder / "forest_history.npz", iterations=self.forest_iterations,
-                            ids=self.forest.trees["id"], positions=self.forest.positions,
+                            ids=self.forest.trees["id"], born=self.tree_births, positions=self.forest.positions,
                             species=self.forest.trees["species"],
                             age=self.tree_ages, wood=self.tree_woods, fruits=self.tree_fruits)
         with open(folder / "stats.csv", "w", newline="") as file:

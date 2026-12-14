@@ -1,19 +1,31 @@
 # File to load the forest data and create a Forest object
 import json
 import math
+import sys
 from pathlib import Path
 
 import numpy as np
 from scipy.spatial import cKDTree
+
+sys.path.insert(0, str(Path(__file__).parent / "Agent"))
+
+from Agent import PIXEL_SIZE_M, WORLD_SIZE_M  # noqa: E402
 
 # Columns of trees.csv. x_m and y_m are in metres, from the south-west corner of the map.
 # col and row are the pixel of the tree in the maps (row 0 = north).
 COLUMNS = ("id", "species", "species_name", "x_m", "y_m", "col", "row", "height_m", "crown_m",
            "age", "wood", "wood_quality", "fruit", "fruit_capacity", "food_per_fruit")
 
+# Age in years from which a tree can grow a new tree, for each species id: the mean age of the species
+# in trees.csv.
+TREE_REPRODUCTION_AGE = (9.67, 13.12, 17.79, 9.28, 20.0, 5.6)
+TREE_REPRODUCTION_RADIUS = 10.0  # Most distance in metres between a tree and its new tree.
+TREE_REPRODUCTION_PROB = 0.05    # Probability that a tree grows its new tree, at each update.
+
 
 class Forest:
-    """The trees of the island. A tree that is cut down stays in the arrays, but is not standing.
+    """The trees of the island. A tree that is cut down stays in the arrays, but is not standing. A new
+    tree goes at the end of the arrays.
 
     The species file gives the fruit season and the highest quantity of wood of each species. When
     species_path is None, the file is species.json, next to the tree file.
@@ -23,6 +35,7 @@ class Forest:
         self.trees = self.load_trees(tree_path)
         self.positions = np.column_stack([self.trees["x_m"], self.trees["y_m"]])
         self.standing = np.ones(len(self.trees), dtype=bool)
+        self.reproduced = np.zeros(len(self.trees), dtype=bool)  # True if the tree grew its new tree.
         self._build_search_tree()
         # Fruits grow by a part of a fruit each fruit cycle. A tree gives only its whole fruits.
         self.fruits = self.trees["fruit"].astype(float)
@@ -53,17 +66,59 @@ class Forest:
             wood_max[s["id"]] = s["wood_max"]
         return start, end, wood_max
 
-    def update(self, cycles_per_year):
+    def update(self, cycles_per_year, rng, inside):
         """Grow the standing trees for one wood cycle. Call it once at the start of each wood cycle.
 
         Each year, a standing tree gets 1 year of age and wood_quality of wood, up to the wood_max of
-        its species.
+        its species. Then the trees grow new trees, see reproduce. Returns the number of new trees.
         """
         trees, standing = self.trees, self.standing
         trees["age"][standing] += 1.0 / cycles_per_year
         wood_max = self.wood_max[trees["species"][standing]]
         grown = trees["wood"][standing] + trees["wood_quality"][standing] / cycles_per_year
         trees["wood"][standing] = np.maximum(np.minimum(grown, wood_max), trees["wood"][standing])
+        return self.reproduce(rng, inside)
+
+    def reproduce(self, rng, inside):
+        """Grow new trees. Returns the number of new trees.
+
+        A standing tree of at least the TREE_REPRODUCTION_AGE of its species grows a new tree with the
+        probability TREE_REPRODUCTION_PROB, one time only. The new tree is at a random point of the disc
+        of radius TREE_REPRODUCTION_RADIUS around the tree, with the species, the wood_quality, the
+        fruit_capacity and the food_per_fruit of the tree, a new id, and no age, wood, height or
+        fruits. If the point is not on the island (inside, the island mask of the maps), the tree
+        grows no new tree and can try again at the next update.
+        """
+        trees = self.trees
+        ages = np.asarray(TREE_REPRODUCTION_AGE)[trees["species"]]
+        parents = np.flatnonzero(self.standing & ~self.reproduced & (trees["age"] >= ages))
+        parents = parents[rng.random(len(parents)) < TREE_REPRODUCTION_PROB]
+        angles = rng.uniform(0.0, 2.0 * math.pi, len(parents))
+        radii = TREE_REPRODUCTION_RADIUS * np.sqrt(rng.random(len(parents)))
+        points = self.positions[parents] + radii[:, None] * np.column_stack([np.cos(angles), np.sin(angles)])
+        cols = np.floor(points[:, 0] / PIXEL_SIZE_M).astype(int)
+        rows = np.floor((WORLD_SIZE_M - points[:, 1]) / PIXEL_SIZE_M).astype(int)
+        in_map = (cols >= 0) & (cols < inside.shape[1]) & (rows >= 0) & (rows < inside.shape[0])
+        on_island = in_map.copy()
+        on_island[in_map] = inside[rows[in_map], cols[in_map]]
+        parents, points = parents[on_island], points[on_island]
+        if len(parents) == 0:
+            return 0
+
+        self.reproduced[parents] = True
+        children = trees[parents].copy()
+        children["id"] = trees["id"].max() + 1 + np.arange(len(parents))
+        children["x_m"], children["y_m"] = points[:, 0], points[:, 1]
+        children["col"], children["row"] = cols[on_island], rows[on_island]
+        for name in ("height_m", "crown_m", "age", "wood", "fruit"):
+            children[name] = 0
+        self.trees = np.concatenate([trees, children])
+        self.positions = np.vstack([self.positions, points])
+        self.standing = np.concatenate([self.standing, np.ones(len(parents), dtype=bool)])
+        self.reproduced = np.concatenate([self.reproduced, np.zeros(len(parents), dtype=bool)])
+        self.fruits = np.concatenate([self.fruits, np.zeros(len(parents))])
+        self._build_search_tree()
+        return len(parents)
 
     def grow_fruits(self, cycle, cycles_per_year):
         """Grow the fruits of one fruit cycle. Call it once at the start of each cycle.

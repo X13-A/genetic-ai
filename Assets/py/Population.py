@@ -64,7 +64,7 @@ class Population:
             self.brain_weights[name] = stack
             for k, agent in enumerate(agents):
                 setattr(agent.brain, name, stack[k])
-        self._build_search_tree()
+        self.build_search_tree()
 
     def update_brain(self):
         self._write_decisions()
@@ -242,7 +242,7 @@ class Population:
         standing_counts = standing.sum(axis=1)
         complete = (standing_counts >= n) | (count == len(self._search_indices))
         if not complete.all():
-            self._build_search_tree()
+            self.build_search_tree()
             indices[~complete], trees[~complete], counts[~complete] = self._observe(points[~complete])
 
         # Keep the first n standing trees of each point.
@@ -258,8 +258,8 @@ class Population:
         counts[complete] = np.minimum(standing_counts[complete], n)
         return indices, trees, counts
 
-    def _build_search_tree(self):
-        """k-d tree of the standing trees, as in Forest."""
+    def build_search_tree(self):
+        """k-d tree of the standing trees, as in Forest. Call it when the forest gets new trees."""
         self._search_indices = np.flatnonzero(self.forest.standing)
         self._search_tree = cKDTree(self.forest.positions[self._search_indices])
 
