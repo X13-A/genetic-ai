@@ -25,8 +25,8 @@ MASS_PER_VOLUME = 150.0
 # Mass of 1 unit of wood in a house, in kg.
 MASS_PER_WOOD = 150.0
 # Range of the wood in a house, as parts of wood_needed, that is correct at the end of the year.
-MIN_WOOD_PERCENT = 0.5
-MAX_WOOD_PERCENT = 1.2
+MIN_WOOD_PERCENT = 0.2
+MAX_WOOD_PERCENT = 2.0
 # A house with less wood (low) or more wood (high) than this range at the end of the year gets a fitness
 # of 0.
 KILL_LOW_WOOD_HOUSE = True
