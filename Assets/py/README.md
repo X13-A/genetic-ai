@@ -38,6 +38,7 @@ py run.py --generations 10 --set Forest.TREE_REPRODUCTION_AGE=[5,5,5,5,5,5]
 py run.py --generations 5 --config data/output/run_20261214_002459/parameters.json
 py run.py --generations 5 --resume data/output/run_20261214_002459/generation_009
 py run.py --list --set House.HOUSE_SIZE=32
+py run.py --generations 10 --set House.KILL_HIGH_WOOD_HOUSE=false --set House.MAX_WOOD_PERCENT=1.5
 py run.py --generations 10 --comment "Test of a larger food reserve" --set Agent.MAX_FOOD=8
 ```
 
@@ -204,6 +205,10 @@ Use values that divide the length of a generation: the growth of a cycle is a fi
 |---|---|---|---|
 | `MASS_PER_WOOD` | `150.0` | kg | Mass of 1 unit of wood in a house. |
 | `MASS_PER_VOLUME` | `150.0` | kg/m³ | Mass of a full house for each m³ of its volume. Gives the wood that a house needs. |
+| `MIN_WOOD_PERCENT` | `0.5` | fraction | Least wood in a house at the end of the year, as a part of the wood that it needs (`house_wood_needed`). |
+| `MAX_WOOD_PERCENT` | `1.2` | fraction | Most wood in a house at the end of the year, as a part of the wood that it needs. |
+| `KILL_LOW_WOOD_HOUSE` | `true` | | `true`: a house with less wood than `MIN_WOOD_PERCENT * house_wood_needed` gets a fitness of 0. |
+| `KILL_HIGH_WOOD_HOUSE` | `true` | | `true`: a house with more wood than `MAX_WOOD_PERCENT * house_wood_needed` gets a fitness of 0. |
 | `HOUSE_SIZE` | `64` | voxels | Number of voxels on each side of the house grid. The time of the house calculations increases with the cube of this value. |
 | `HOUSE_SIZE_M` | `4.0` | m | Side of the house grid. |
 | `BLOB_COUNT` | `4` | | Number of random blobs in the shape of a house of the first generation. |

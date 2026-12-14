@@ -106,6 +106,7 @@ class Agent:
         self.slope = 0.0       # Slope (rise / run) of the last second, 0 if the agent did not walk.
         self.total_score = 0.0
         self.max_wind_speeds = None  # Highest wind that the house resists, for each failure mode. See Simulation.evaluate.
+        self.house_wood_check = None  # "low", "ok" or "high": the wood of the house. See Simulation.evaluate.
         self.mean_score = 0.0    # Baseline: mean score of one iteration, over the last brain cycles.
         self._score = 0.0        # Score of the events of this iteration.
         # One item for each decision of this brain cycle: the data of the decision, the score of the

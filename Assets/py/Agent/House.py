@@ -24,6 +24,13 @@ LEEWARD_CP = -0.3       # Pressure coefficient on a face that points away from t
 MASS_PER_VOLUME = 150.0
 # Mass of 1 unit of wood in a house, in kg.
 MASS_PER_WOOD = 150.0
+# Range of the wood in a house, as parts of wood_needed, that is correct at the end of the year.
+MIN_WOOD_PERCENT = 0.5
+MAX_WOOD_PERCENT = 1.2
+# A house with less wood (low) or more wood (high) than this range at the end of the year gets a fitness
+# of 0.
+KILL_LOW_WOOD_HOUSE = True
+KILL_HIGH_WOOD_HOUSE = True
 # Brightness of the faces that look along -x, +x, -y, +y, -z, +z in the plots. The y axis is up.
 FACE_LIGHT = (0.70, 0.85, 0.45, 1.00, 0.60, 0.80)
 
@@ -109,6 +116,16 @@ class House:
     def wood_needed(self):
         """Returns the wood that gives the house its full mass, MASS_PER_VOLUME * volume."""
         return MASS_PER_VOLUME * self.volume() / MASS_PER_WOOD
+
+    def wood_check(self, wood):
+        """Returns "low", "ok" or "high": the wood of the house compared to the range from
+        MIN_WOOD_PERCENT * wood_needed to MAX_WOOD_PERCENT * wood_needed."""
+        needed = self.wood_needed()
+        if wood < MIN_WOOD_PERCENT * needed:
+            return "low"
+        if wood > MAX_WOOD_PERCENT * needed:
+            return "high"
+        return "ok"
 
     def wind_safety_factors(self, direction_degrees, speed, mass):
         """Returns the safety factor of the built house for each failure mode, as a dict with the keys

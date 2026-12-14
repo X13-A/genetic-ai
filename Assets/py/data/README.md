@@ -182,10 +182,11 @@ One line for each agent, at the end of the generation. Values that are infinite 
 | Column | Unit | Meaning |
 |---|---|---|
 | `agent` | | Agent index. |
-| `fitness` | | Fitness of the agent. It is the value of `Simulation.evaluate`. At present it is equal to `max_wind_speed`. |
+| `fitness` | | Fitness of the agent. It is the value of `Simulation.evaluate`: `max_wind_speed`, or 0 if `house_wood_check` is `low` and `House.KILL_LOW_WOOD_HOUSE` is `true`, or if it is `high` and `House.KILL_HIGH_WOOD_HOUSE` is `true`. |
 | `total_food` | food | Food eaten during the generation. |
 | `house_wood` | wood | Wood in the house. |
 | `house_wood_needed` | wood | Wood that gives the house its full mass: `MASS_PER_VOLUME * house_volume / MASS_PER_WOOD`. |
+| `house_wood_check` | | `low`: `house_wood < MIN_WOOD_PERCENT * house_wood_needed`. `high`: `house_wood > MAX_WOOD_PERCENT * house_wood_needed`. `ok`: between the two. The constants are in the `House` group of `parameters.json`. Not in the runs of earlier versions. |
 | `wood` | wood | Wood that the agent carries. |
 | `house_volume` | m³ | Volume of the built house. |
 | `total_score` | | Sum of the learning scores of the agent. |

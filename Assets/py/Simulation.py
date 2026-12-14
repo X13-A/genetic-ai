@@ -42,8 +42,8 @@ EVENT_TYPE = np.dtype([("iteration", np.int32), ("agent", np.int32), ("action", 
 # Modules whose constants go in parameters.json, next to the parameters of the simulation.
 PARAMETER_MODULES = {"Agent": agent_module, "Brain": Brain, "Forest": forest_module, "House": house_module,
                      "SpawnPreferences": spawn_module, "Terrain": terrain_module}
-STAT_FIELDS = (("agent", "fitness", "total_food", "house_wood", "house_wood_needed", "wood", "house_volume",
-                "total_score", "spawn_x", "spawn_y", "wind_mean", "max_wind_speed", "failure_mode")
+STAT_FIELDS = (("agent", "fitness", "total_food", "house_wood", "house_wood_needed", "house_wood_check", "wood",
+                "house_volume", "total_score", "spawn_x", "spawn_y", "wind_mean", "max_wind_speed", "failure_mode")
                + tuple(f"max_wind_{mode}" for mode in FAILURE_MODES) + Brain.ACTIONS)
 
 
@@ -367,14 +367,19 @@ class Simulation:
                                                               forest.fruits))
 
     def evaluate(self, agent):
-        """Fitness of an agent: the part of the food that it could eat, plus the wood in its house for
-        each m³ of house.
+        """Fitness of an agent: the highest wind speed that its house resists, see max_wind_speeds. The
+        fitness is 0 if the wood of the house is not in the correct range (see House.wood_check) and the
+        KILL_LOW_WOOD_HOUSE or KILL_HIGH_WOOD_HOUSE constant of House is True.
 
-        It also puts in agent.max_wind_speeds the resistance of its house, see max_wind_speeds.
+        It also puts in agent.max_wind_speeds the resistance of each failure mode, and in
+        agent.house_wood_check the result of House.wood_check.
         """
         agent.max_wind_speeds = self.max_wind_speeds(agent)
-        max_wind_speed = min(agent.max_wind_speeds.values())
-        return max_wind_speed
+        agent.house_wood_check = agent.genome.house.wood_check(agent.house_wood)
+        if ((agent.house_wood_check == "low" and house_module.KILL_LOW_WOOD_HOUSE)
+                or (agent.house_wood_check == "high" and house_module.KILL_HIGH_WOOD_HOUSE)):
+            return 0.0
+        return min(agent.max_wind_speeds.values())
 
     def max_wind_speeds(self, agent):
         """Return, for each failure mode, the highest wind speed in m/s that the house of the agent resists.
@@ -438,7 +443,7 @@ class Simulation:
             writer.writerow(STAT_FIELDS)
             for k, (agent, fitness) in enumerate(zip(self.agents, self.fitness)):
                 writer.writerow([k, fitness, agent.total_food, agent.house_wood,
-                                 agent.genome.house.wood_needed(), agent.wood,
+                                 agent.genome.house.wood_needed(), agent.house_wood_check, agent.wood,
                                  agent.house_volume, agent.total_score, *agent.spawn_coords,
                                  self.maps[3][agent.spawn_pixel[1], agent.spawn_pixel[0]],
                                  min(agent.max_wind_speeds.values()), self.failure_mode(agent),
