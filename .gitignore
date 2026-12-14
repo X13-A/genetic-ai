@@ -143,3 +143,6 @@ crashlytics-build.properties
 
 # Python Simulation saves
 /[Aa]ssets/py/data/output/
+/[Aa]ssets/py/__pycache__/
+/[Aa]ssets/py/Agent/__pycache__/
+
