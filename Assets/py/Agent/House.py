@@ -185,12 +185,13 @@ class House:
             field = ndimage.gaussian_filter(field, smoothing, mode="nearest")
         return House(_crop(field < 0.0))
 
-    def plot(self, cut=None, wind=None, mass=None):
+    def plot(self, cut=None, wind=None, mass=None, wood=None):
         """3D view of the built house, and a vertical cut at z = cut that shows the walls and the interior.
 
         wind is (direction in degrees, speed in m/s), with the direction where the wind blows to: 0 is +x,
         90 is +z. With a wind, the views show the wind and the title shows the safety factors of the house.
-        The default mass is MASS_PER_VOLUME * the volume of the house.
+        wood is the wood in the house: the view shows it, and the default mass is MASS_PER_WOOD * wood.
+        Without wood, the default mass is MASS_PER_VOLUME * the volume of the house.
         """
         shape = self.shape()
         interior = self.interior()
@@ -204,7 +205,11 @@ class House:
         ax.set(xlim=(0, HOUSE_SIZE), ylim=(0, HOUSE_SIZE), zlim=(0, HOUSE_SIZE), xlabel="x", ylabel="z",
                zlabel="y")
         ax.set_box_aspect((1, 1, 1))
-        ax.set_title(f"{self}, interior {interior.sum()} voxels")
+        title = f"{self}, interior {interior.sum()} voxels\nVolume {self.volume():.1f} m³"
+        if wood is not None:
+            title += (f", wood {wood:.1f} / {self.wood_needed():.1f} needed "
+                      f"({wood / self.wood_needed():.0%}, {self.wood_check(wood)})")
+        ax.set_title(title)
 
         if cut is None:
             cut = HOUSE_SIZE // 2
@@ -216,7 +221,9 @@ class House:
 
         if wind is not None:
             direction, speed = wind
-            if mass is None:
+            if mass is None and wood is not None:
+                mass = MASS_PER_WOOD * wood
+            elif mass is None:
                 mass = MASS_PER_VOLUME * self.volume()
             factors = self.wind_safety_factors(direction, speed, mass)
             dx, dz = math.cos(math.radians(direction)), math.sin(math.radians(direction))

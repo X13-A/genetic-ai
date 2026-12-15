@@ -120,6 +120,20 @@ Each run uses one processor core. To use more cores, start more runs at the same
 different terminals. Runs that start in the same second get the folders `run_..._2`, `run_..._3`, and
 so on.
 
+### Summary of the runs
+
+`summarize_runs.py` writes `RUNS_SUMMARY.md` in the output folder: one table for each experiment (the
+runs whose comments start with the same text, before `(here`, `=` or `:`). For each run, the table gives
+its comment, its number of generations, the parameters that are not the default values, and the first
+and last values of `generations.csv`. Notes under the table tell when a run is from an earlier version,
+not complete, or has the same parameters or results as another run. Write your own remarks in
+`RUNS_REMARKS.md` in the output folder: the summary starts with them.
+
+```
+py summarize_runs.py
+py summarize_runs.py --output data/output
+```
+
 ## Parameters
 
 All the parameters that you can change, with their default values. `run.py --list` gives the same

@@ -50,7 +50,8 @@ class Terrain:
         """Return the walking time in seconds from each start to its end, in a straight line.
 
         starts and ends are (m, 2) arrays, speeds are the m speeds on flat ground in m/s. The line is cut
-        in equal pieces of at most one pixel. Each piece takes its length / (speed * slope factor).
+        in equal pieces of at most one pixel. Each piece takes its length / (speed * slope factor). With a
+        speed of 0, a walk takes an infinite time, and no walk (start = end) takes 0 s.
         """
         if len(starts) == 0:
             return np.zeros(0)
@@ -71,7 +72,8 @@ class Terrain:
         piece_line = line[1:][ends_of_pieces]
         runs = (lengths / pieces)[piece_line]
         slopes = np.divide(rises, runs, out=np.zeros_like(rises), where=runs > 0.0)
-        times = runs / (speeds[piece_line] * slope_factors(slopes))
+        velocities = speeds[piece_line] * slope_factors(slopes)
+        times = np.divide(runs, velocities, out=np.where(runs > 0.0, np.inf, 0.0), where=velocities > 0.0)
         return np.add.reduceat(times, np.cumsum(pieces) - pieces)
 
     def walk_speeds(self, positions, targets, speeds):

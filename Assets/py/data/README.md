@@ -525,6 +525,8 @@ plotter = SimulationStatsPlotter({
 })
 plotter.plot_all_stats()
 plotter.plot_fruits_eaten(names=["action 30, gen 9"])  # Only this generation is checked at the start.
+plotter.plot_houses_map()      # One map of the houses for each generation.
+plotter.plot_house_heatmap()   # Number of houses in each square of 500 m, one map for each generation.
 ```
 
 `load` and `resume` show a warning when a constant of `parameters.json` is not the same as in the code.
